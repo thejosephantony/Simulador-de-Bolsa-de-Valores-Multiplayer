@@ -11,6 +11,8 @@ interface Props {
 
 const STATUS_LABEL: Record<Order['status'], string> = {
   OPEN: 'Aberta',
+  PARTIALLY_FILLED: 'Parcial',
+  FILLED: 'Executada',
   CANCELLED: 'Cancelada',
 };
 

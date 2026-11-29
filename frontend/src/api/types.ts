@@ -18,6 +18,10 @@ export interface Asset {
   name: string;
   initialPrice: number;
   currentPrice: number;
+  priceChangePercent: number;
+  tradedVolume: number;
+  bestBid: number | null;
+  bestAsk: number | null;
 }
 
 export interface BookLevel {
@@ -35,7 +39,7 @@ export interface OrderBook {
 }
 
 export type OrderSide = 'BUY' | 'SELL';
-export type OrderStatus = 'OPEN' | 'CANCELLED';
+export type OrderStatus = 'OPEN' | 'PARTIALLY_FILLED' | 'FILLED' | 'CANCELLED';
 
 export interface Order {
   id: string;
@@ -44,6 +48,8 @@ export interface Order {
   side: OrderSide;
   price: number;
   quantity: number;
+  remainingQuantity: number;
+  filledQuantity: number;
   status: OrderStatus;
   createdAt: string;
   cancelledAt: string | null;
@@ -56,11 +62,30 @@ export interface CreateOrderRequest {
   quantity: number;
 }
 
+export interface Trade {
+  id: string;
+  assetId: string;
+  price: number;
+  quantity: number;
+  executedAt: string;
+}
+
+export interface MyTrade extends Trade {
+  orderId: string;
+  side: OrderSide;
+  grossAmount: number;
+}
+
 export interface Position {
   assetId: string;
+  ticker: string | null;
   quantity: number;
   reservedQuantity: number;
+  availableQuantity: number;
   averagePrice: number;
+  currentPrice: number | null;
+  marketValue: number | null;
+  unrealizedPnl: number | null;
 }
 
 export interface Portfolio {
@@ -68,6 +93,8 @@ export interface Portfolio {
   balance: number;
   reservedBalance: number;
   availableBalance: number;
+  positionsValue: number;
+  equity: number;
   positions: Position[];
 }
 
