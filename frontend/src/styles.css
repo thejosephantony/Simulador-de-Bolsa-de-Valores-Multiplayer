@@ -318,13 +318,14 @@ input {
   gap: 16px;
   padding: 16px 20px;
   flex: 1;
-  grid-template-columns: 260px minmax(0, 1fr) 320px;
+  grid-template-columns: 280px minmax(0, 1fr) 380px;
   /* A última linha cresce para ocupar o resto da tela. */
-  grid-template-rows: auto auto 1fr;
+  grid-template-rows: auto auto auto 1fr;
   grid-template-areas:
     'assets book order'
-    'assets book portfolio'
-    'orders orders portfolio';
+    'assets asset-trades portfolio'
+    'orders orders portfolio'
+    'my-trades my-trades portfolio';
   align-items: stretch;
 }
 
@@ -344,6 +345,10 @@ input {
   grid-area: book;
 }
 
+.asset-trades-panel {
+  grid-area: asset-trades;
+}
+
 .order-panel {
   grid-area: order;
 }
@@ -356,15 +361,21 @@ input {
   grid-area: orders;
 }
 
+.my-trades-panel {
+  grid-area: my-trades;
+}
+
 @media (max-width: 1100px) {
   .layout {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-rows: auto auto auto 1fr;
+    grid-template-rows: auto auto auto auto auto 1fr;
     grid-template-areas:
       'assets order'
       'book book'
+      'asset-trades asset-trades'
       'portfolio portfolio'
-      'orders orders';
+      'orders orders'
+      'my-trades my-trades';
   }
 }
 
@@ -372,8 +383,8 @@ input {
   .layout {
     padding: 16px;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto auto auto 1fr;
-    grid-template-areas: 'assets' 'order' 'book' 'portfolio' 'orders';
+    grid-template-rows: auto auto auto auto auto auto 1fr;
+    grid-template-areas: 'assets' 'order' 'book' 'asset-trades' 'portfolio' 'orders' 'my-trades';
   }
 }
 
@@ -391,9 +402,8 @@ input {
 .asset-item {
   width: 100%;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   padding: 10px 12px;
   background: transparent;
   border: 1px solid transparent;
@@ -409,6 +419,20 @@ input {
 .asset-item.selected {
   background: var(--surface-2);
   border-color: var(--accent);
+}
+
+.asset-row,
+.asset-meta {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.asset-meta {
+  font-size: 11px;
+  flex-wrap: wrap;
 }
 
 .asset-main,
@@ -590,7 +614,71 @@ input {
   color: #93c5fd;
 }
 
+.badge.partially_filled {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fcd34d;
+}
+
+.badge.filled {
+  background: var(--buy-soft);
+  color: #86efac;
+}
+
 .badge.cancelled {
   background: var(--surface-2);
   color: var(--muted);
+}
+
+/* Indicadores do ativo e tabelas roláveis */
+
+.panel > .alert,
+.portfolio > .alert,
+.book-wrap > .alert {
+  margin-bottom: 12px;
+}
+
+.market-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: 8px 12px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.market-strip div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.market-strip dt {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.market-strip dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.price-link {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  font-weight: 600;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.price-link:hover {
+  filter: brightness(1.15);
+}
+
+.scroll-table {
+  max-height: 260px;
+  overflow-y: auto;
 }
