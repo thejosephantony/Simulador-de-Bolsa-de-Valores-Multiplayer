@@ -12,6 +12,7 @@ scrape_configs:
           - market-service:8082
           - portfolio-service:8083
           - agent-service:8084
+          - realtime-service:8085
 
   - job_name: rabbitmq
     metrics_path: /metrics

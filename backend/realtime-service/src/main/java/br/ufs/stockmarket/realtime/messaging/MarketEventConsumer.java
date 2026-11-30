@@ -29,7 +29,7 @@ import java.util.UUID;
  * <p>Este consumidor <strong>não altera</strong> ordens, saldos ou carteiras — apenas
  * encaminha notificações de invalidação de cache para os clientes WebSocket.
  *
- * <p>DLQ e política de retry devem ser acordados com Jeferson (responsável pela infra).
+ * <p>Retentativas locais limitadas; falhas definitivas seguem para a DLQ do broker.
  */
 @Component
 public class MarketEventConsumer {
@@ -69,35 +69,63 @@ public class MarketEventConsumer {
      * — este consumer apenas se conecta a uma fila já existente.
      */
     @RabbitListener(queues = "market.realtime.events", containerFactory = "rabbitListenerContainerFactory")
-    public void onEvent(OutboxEventEnvelope event,
+    public synchronized void onEvent(OutboxEventEnvelope event,
                         Channel channel,
                         @Header(AmqpHeaders.DELIVERY_TAG) long deliveryTag) throws IOException {
 
-        // --- Validação básica do envelope ---
-        if (event == null || event.eventId() == null || event.type() == null) {
-            log.warn("Mensagem inválida recebida (envelope nulo ou sem eventId/type). Descartando (nack sem requeue).");
+        if (!valid(event)) {
+            log.warn("Envelope de evento inválido; enviando à DLQ.");
             channel.basicNack(deliveryTag, false, false);
             return;
         }
 
-        // --- Deduplicação ---
-        if (seenEventIds.putIfAbsent(event.eventId(), Boolean.TRUE) != null) {
-            log.debug("Evento duplicado ignorado: eventId={} type={}", event.eventId(), event.type());
+        if (seenEventIds.containsKey(event.eventId())) {
             channel.basicAck(deliveryTag, false);
             return;
         }
 
-        log.info("Evento recebido: eventId={} type={} assetId={} userId={}",
-                event.eventId(), event.type(), event.assetId(), event.userId());
-
-        try {
-            route(event);
-            channel.basicAck(deliveryTag, false);
-        } catch (Exception ex) {
-            log.error("Erro ao processar eventId={} type={}: {}", event.eventId(), event.type(), ex.getMessage(), ex);
-            // Nack sem requeue — evita loop; DLQ a ser configurada por Jeferson
-            channel.basicNack(deliveryTag, false, false);
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                route(event);
+                // Registrar somente depois que todas as notificações foram encaminhadas.
+                seenEventIds.put(event.eventId(), Boolean.TRUE);
+                break;
+            } catch (RuntimeException ex) {
+                log.warn("Falha no evento {} tentativa {}", event.eventId(), attempt, ex);
+                if (attempt == 3) {
+                    channel.basicNack(deliveryTag, false, false);
+                    return;
+                }
+                try {
+                    Thread.sleep(attempt * 1000L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    channel.basicNack(deliveryTag, false, true);
+                    return;
+                }
+            }
         }
+        channel.basicAck(deliveryTag, false);
+    }
+
+    private boolean valid(OutboxEventEnvelope event) {
+        if (event == null || event.eventId() == null || event.type() == null
+                || !Integer.valueOf(1).equals(event.version())
+                || event.data() == null || !event.data().isObject()) {
+            return false;
+        }
+        if (event.isOrderChanged() || event.isPortfolioChanged()) {
+            if (!event.isPrivate()) return false;
+            try {
+                UUID.fromString(event.userId());
+                return true;
+            } catch (IllegalArgumentException ex) {
+                return false;
+            }
+        }
+        return (event.isBookChanged() || event.isTradeExecuted())
+                && event.userId() == null && event.correlationId() == null
+                && event.assetId() != null && !event.assetId().isBlank();
     }
 
     // -------------------------------------------------------------------------

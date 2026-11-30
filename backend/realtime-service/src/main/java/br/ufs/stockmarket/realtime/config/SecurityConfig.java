@@ -31,8 +31,7 @@ import java.util.List;
  *       e pelo {@link WebSocketAuthChannelInterceptor}.</li>
  * </ul>
  *
- * <p>Nota: a segurança completa dos canais WebSocket (interceptor de mensagens
- * STOMP, presença de investidores e autorização por canal) pertence à próxima etapa.
+ * <p>O handshake público não concede acesso às mensagens STOMP.
  */
 @Configuration
 public class SecurityConfig {
@@ -45,7 +44,7 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         // Actuator sempre público
-                        .requestMatchers("/actuator/health", "/actuator/info").permitAll()
+                        .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
                         // Handshake WebSocket (SockJS e WS raw) público — autenticação via STOMP header
                         .requestMatchers("/ws/**").permitAll()
                         .anyRequest().authenticated())
