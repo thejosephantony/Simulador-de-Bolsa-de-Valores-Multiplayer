@@ -15,6 +15,7 @@ interface Session {
 
 interface AuthContextValue {
   user: User | null;
+  token: string | null;
   login: (identifier: string, password: string) => Promise<void>;
   register: (username: string, email: string, password: string) => Promise<void>;
   logout: () => void;
@@ -88,7 +89,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo(
-    () => ({ user: session?.user ?? null, login, register, logout }),
+    () => ({ user: session?.user ?? null, token: session?.token ?? null, login, register, logout }),
     [session, login, register, logout],
   );
 

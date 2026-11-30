@@ -22,24 +22,26 @@ export function usePolling<T>(
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(fetcher !== null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const requestId = useRef(0);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
 
   const refresh = useCallback(async () => {
     const current = fetcherRef.current;
     if (!current) return;
+    const id = ++requestId.current;
     try {
       const result = await current();
       // Ignora respostas de um fetcher antigo (ex.: troca de ativo selecionado).
-      if (fetcherRef.current !== current) return;
+      if (fetcherRef.current !== current || id !== requestId.current) return;
       setData(result);
       setError(null);
       setLastUpdated(new Date());
     } catch (err) {
-      if (fetcherRef.current !== current) return;
+      if (fetcherRef.current !== current || id !== requestId.current) return;
       setError(err instanceof Error ? err.message : 'Erro desconhecido');
     } finally {
-      if (fetcherRef.current === current) setLoading(false);
+      if (fetcherRef.current === current && id === requestId.current) setLoading(false);
     }
   }, []);
 
@@ -52,6 +54,11 @@ export function usePolling<T>(
     }
     setLoading(true);
     void refresh();
+    return () => { requestId.current++; };
+  }, [fetcher, refresh]);
+
+  useEffect(() => {
+    if (!fetcher || intervalMs <= 0) return;
     const id = window.setInterval(() => void refresh(), intervalMs);
     return () => window.clearInterval(id);
   }, [fetcher, intervalMs, refresh]);

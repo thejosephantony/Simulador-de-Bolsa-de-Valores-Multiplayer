@@ -11,6 +11,6 @@ Branch experimental com código produzido com assistência de IA, separado da in
 
 ## Limitações e validação
 
-Ainda faltam testes de integração de ponta a ponta, presença, cliente STOMP no frontend, reconexão e auditoria de dependências. O cache de deduplicação é local e limitado. Uma falha entre notificações pode resultar em duplicatas parciais; o cliente deve tratar notificações como invalidações e consultar REST. O filtro de expiração impede novas notificações, mas não fecha fisicamente a conexão por si só. Não utilizar em produção ou entregar sem revisão e autorização acadêmica.
+Foi acrescentado um cliente WebSocket nativo com o subconjunto STOMP 1.2 necessário para notificações, reconexão e atualização REST. Não implementa todos os recursos de STOMP, nem heartbeat negociado; falhas silenciosas de rede podem demorar a ser detectadas. Ainda faltam testes de ponta a ponta, presença e auditoria de dependências. O cache de deduplicação é local e limitado. Uma falha entre notificações pode resultar em duplicatas parciais; o cliente deve tratar notificações como invalidações e consultar REST. O filtro de expiração impede novas notificações, mas não fecha fisicamente a conexão por si só. Não utilizar em produção ou entregar sem revisão e autorização acadêmica.
 
 A CI original não inicia Realtime e frontend. A aprovação de compilação não comprova autorização, entrega ou recuperação de sessões.

@@ -46,7 +46,7 @@ public class SecurityConfig {
                         // Actuator sempre público
                         .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
                         // Handshake WebSocket (SockJS e WS raw) público — autenticação via STOMP header
-                        .requestMatchers("/ws/**").permitAll()
+                        .requestMatchers("/ws", "/ws/**", "/ws-native").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
                 .build();
