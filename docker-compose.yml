@@ -209,6 +209,32 @@ services:
       prometheus:
         condition: service_healthy
 
+  realtime-service:
+    build:
+      context: .
+      dockerfile: backend/realtime-service/Dockerfile
+    container_name: stock-market-realtime
+    environment:
+      REALTIME_SERVICE_PORT: 8085
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-stock_market}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-stock_market}
+      JWT_SECRET: ${JWT_SECRET:-change-this-demo-secret-key-with-at-least-32-bytes}
+      CORS_ALLOWED_ORIGIN: ${CORS_ALLOWED_ORIGIN:-http://localhost:5173}
+    ports:
+      - "8085:8085"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      auth-service:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8085; printf 'GET /actuator/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; grep -q '^HTTP/1.1 200' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
+
   frontend:
     build:
       context: ./frontend
@@ -225,6 +251,7 @@ services:
       - auth-service
       - market-service
       - portfolio-service
+      - realtime-service
 
 volumes:
   postgres_data:

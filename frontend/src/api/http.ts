@@ -34,11 +34,12 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'DELETE';
   body?: unknown;
   auth?: boolean;
+  headers?: Record<string, string>;
 }
 
 export async function request<T>(baseUrl: string, path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, auth = true } = options;
-  const headers: Record<string, string> = {};
+  const { method = 'GET', body, auth = true, headers: customHeaders } = options;
+  const headers: Record<string, string> = { ...customHeaders };
 
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';

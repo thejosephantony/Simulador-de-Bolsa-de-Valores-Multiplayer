@@ -1,0 +1,33 @@
+server:
+  port: ${REALTIME_SERVICE_PORT:8085}
+
+spring:
+  application:
+    name: realtime-service
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_DEFAULT_USER:stock_market}
+    password: ${RABBITMQ_DEFAULT_PASS:stock_market}
+    connection-timeout: 3s
+
+security:
+  jwt:
+    secret: ${JWT_SECRET:change-this-demo-secret-key-with-at-least-32-bytes}
+    issuer: stock-market-auth
+  cors:
+    allowed-origin: ${CORS_ALLOWED_ORIGIN:http://localhost:5173}
+
+management:
+  health:
+    rabbit:
+      enabled: true
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: always

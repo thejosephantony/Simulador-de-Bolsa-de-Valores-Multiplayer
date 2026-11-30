@@ -3,11 +3,37 @@ import type {
   Asset,
   AuthResponse,
   CreateOrderRequest,
+  MyTrade,
   Order,
   OrderBook,
   Portfolio,
+  Trade,
   User,
 } from './types';
+
+export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export interface CreateOrderOptions {
+  idempotencyKey?: string;
+}
+
+/**
+ * Gera uma chave de idempotência compatível com o contrato do Market Service
+ * (`[A-Za-z0-9._:-]{1,128}`). Deve ser criada uma vez por intenção e reutilizada em retries.
+ */
+export function createIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const suffix = Math.random().toString(36).slice(2, 12);
+  return `ord-${Date.now()}-${suffix}`;
+}
+
+function buildLimitQuery(limit?: number): string {
+  if (limit === undefined || !Number.isFinite(limit)) return '';
+  const normalized = Math.max(1, Math.min(100, Math.trunc(limit)));
+  return `?limit=${normalized}`;
+}
 
 export const authApi = {
   login: (identifier: string, password: string) =>
@@ -33,13 +59,34 @@ export const marketApi = {
   orderBook: (assetId: string) =>
     request<OrderBook>(API_URLS.market, `/api/v1/assets/${assetId}/order-book`),
 
+  listAssetTrades: (assetId: string, limit?: number) =>
+    request<Trade[]>(API_URLS.market, `/api/v1/assets/${assetId}/trades${buildLimitQuery(limit)}`),
+
   listMyOrders: () => request<Order[]>(API_URLS.market, '/api/v1/orders'),
 
-  createOrder: (order: CreateOrderRequest) =>
-    request<Order>(API_URLS.market, '/api/v1/orders', { method: 'POST', body: order }),
+  getOrder: (orderId: string) =>
+    request<Order>(API_URLS.market, `/api/v1/orders/${orderId}`),
+
+  createOrder: (order: CreateOrderRequest, options?: CreateOrderOptions) => {
+    const headers: Record<string, string> = {};
+    if (options?.idempotencyKey !== undefined) {
+      if (!IDEMPOTENCY_KEY_PATTERN.test(options.idempotencyKey)) {
+        throw new Error('Idempotency-Key inválida: use de 1 a 128 caracteres em [A-Za-z0-9._:-].');
+      }
+      headers['Idempotency-Key'] = options.idempotencyKey;
+    }
+    return request<Order>(API_URLS.market, '/api/v1/orders', {
+      method: 'POST',
+      body: order,
+      headers,
+    });
+  },
 
   cancelOrder: (orderId: string) =>
     request<Order>(API_URLS.market, `/api/v1/orders/${orderId}`, { method: 'DELETE' }),
+
+  listMyTrades: (limit?: number) =>
+    request<MyTrade[]>(API_URLS.market, `/api/v1/trades/me${buildLimitQuery(limit)}`),
 };
 
 export const portfolioApi = {
