@@ -45,7 +45,7 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         // Actuator sempre público
-                        .requestMatchers("/actuator/health", "/actuator/info").permitAll()
+                        .requestMatchers("/actuator/health", "/actuator/info", "/actuator/prometheus").permitAll()
                         // Handshake WebSocket (SockJS e WS raw) público — autenticação via STOMP header
                         .requestMatchers("/ws/**").permitAll()
                         .anyRequest().authenticated())

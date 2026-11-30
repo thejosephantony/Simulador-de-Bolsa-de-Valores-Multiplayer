@@ -227,7 +227,11 @@ services:
       rabbitmq:
         condition: service_healthy
       auth-service:
-        condition: service_started
+        condition: service_healthy
+      market-service:
+        condition: service_healthy
+      rabbitmq-setup:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/8085; printf 'GET /actuator/health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; grep -q '^HTTP/1.1 200' <&3"]
       interval: 5s

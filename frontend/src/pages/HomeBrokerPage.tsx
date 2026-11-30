@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { request } from '../api/http';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { marketApi, portfolioApi } from '../api/endpoints';
 import type { Asset } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
@@ -10,29 +11,54 @@ import { OrderBookPanel } from '../components/OrderBookPanel';
 import { OrderForm } from '../components/OrderForm';
 import { PortfolioPanel } from '../components/PortfolioPanel';
 import { POLLING_INTERVAL_MS, usePolling } from '../hooks/usePolling';
+import { REALTIME_URL, useRealtime } from '../hooks/useRealtime';
 import { formatMoney, formatTime } from '../utils/format';
 
+const fetchPresence = () =>
+  request<{ onlineInvestors: number }>(
+    REALTIME_URL.replace(/\/ws\/?$/, ''),
+    '/api/v1/presence',
+  );
+
 export function HomeBrokerPage() {
-  const { user, logout } = useAuth();
+  const { user, token, logout } = useAuth();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pickedPrice, setPickedPrice] = useState<{ value: number; nonce: number } | null>(null);
 
-  const assets = usePolling(marketApi.listAssets);
-  const portfolio = usePolling(portfolioApi.me);
-  const orders = usePolling(marketApi.listMyOrders);
-  const myTrades = usePolling(marketApi.listMyTrades);
+  const invalidate = useRef<() => void>(() => {});
+
+  const realtimeStatus = useRealtime(
+    token,
+    selectedId,
+    () => invalidate.current(),
+  );
+
+  const presence = usePolling(fetchPresence, 5000);
+
+  const interval =
+    realtimeStatus === 'connected'
+      ? 30000
+      : POLLING_INTERVAL_MS;
+
+  const assets = usePolling(
+    marketApi.listAssets,
+    interval,
+  );
+  const portfolio = usePolling(portfolioApi.me, interval);
+  const orders = usePolling(marketApi.listMyOrders, interval);
+  const myTrades = usePolling(marketApi.listMyTrades, interval);
 
   const bookFetcher = useMemo(
     () => (selectedId ? () => marketApi.orderBook(selectedId) : null),
     [selectedId],
   );
-  const book = usePolling(bookFetcher);
+  const book = usePolling(bookFetcher, interval);
 
   const assetTradesFetcher = useMemo(
     () => (selectedId ? () => marketApi.listAssetTrades(selectedId) : null),
     [selectedId],
   );
-  const assetTrades = usePolling(assetTradesFetcher);
+  const assetTrades = usePolling(assetTradesFetcher, interval);
 
   const assetList = assets.data ?? [];
   const selected = assetList.find((a) => a.id === selectedId) ?? null;
@@ -60,6 +86,8 @@ export function HomeBrokerPage() {
     myTrades.refresh,
   ]);
 
+  invalidate.current = refreshAfterOrder;
+
   const connectionError =
     assets.error ??
     orders.error ??
@@ -81,9 +109,12 @@ export function HomeBrokerPage() {
           <span className="dot" />
           {connectionError
             ? 'Sem conexão com o servidor'
-            : `Atualizado ${lastUpdated ? formatTime(lastUpdated) : '…'} · a cada ${POLLING_INTERVAL_MS / 1000}s`}
+            : `${realtimeStatus === 'connected' ? 'Tempo real' : 'Reconectando (polling)'} - ${lastUpdated ? formatTime(lastUpdated) : '...'}`}
         </div>
         <div className="user">
+          <span className="muted">
+            Online: {presence.error ? '-' : presence.data?.onlineInvestors ?? '-'}
+          </span>
           {portfolio.data && (
             <span className="num muted">
               Disp. {formatMoney(portfolio.data.availableBalance)} · Patrim. {formatMoney(portfolio.data.equity)}

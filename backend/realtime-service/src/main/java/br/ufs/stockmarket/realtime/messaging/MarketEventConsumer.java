@@ -1,201 +1,425 @@
 package br.ufs.stockmarket.realtime.messaging;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rabbitmq.client.Channel;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.amqp.support.AmqpHeaders;
-import org.springframework.messaging.handler.annotation.Header;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.util.Collections;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
-/**
- * Consumidor AMQP da fila {@code market.realtime.events}.
- *
- * <p>Responsabilidades:
- * <ol>
- *   <li>Receber eventos do Market Service via RabbitMQ.</li>
- *   <li>Deduplicar por {@code eventId} usando cache LRU em memória (sem dependência extra).</li>
- *   <li>Rotear cada evento ao canal STOMP correspondente via {@link StompNotifier}.</li>
- *   <li>Tratar mensagens inválidas com log + nack sem requeue (evita loop).</li>
- *   <li>Garantir que eventos privados só sejam entregues ao {@code userId} destinatário.</li>
- * </ol>
- *
- * <p>Este consumidor <strong>não altera</strong> ordens, saldos ou carteiras — apenas
- * encaminha notificações de invalidação de cache para os clientes WebSocket.
- *
- * <p>DLQ e política de retry devem ser acordados com Jeferson (responsável pela infra).
- */
 @Component
 public class MarketEventConsumer {
 
-    private static final Logger log = LoggerFactory.getLogger(MarketEventConsumer.class);
+    private static final Logger log =
+            LoggerFactory.getLogger(MarketEventConsumer.class);
 
-    /** Capacidade do cache de deduplicação (eventIds vistos recentemente). */
-    private static final int DEDUP_CACHE_SIZE = 2048;
+    private static final int CACHE_SIZE = 2048;
+    private static final int MAX_ATTEMPTS = 3;
 
-    /**
-     * Cache LRU em memória para deduplicação de {@code eventId}.
-     * Remove o entry mais antigo quando ultrapassa {@link #DEDUP_CACHE_SIZE}.
-     */
-    private final Map<UUID, Boolean> seenEventIds = Collections.synchronizedMap(
-            new LinkedHashMap<>(DEDUP_CACHE_SIZE, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<UUID, Boolean> eldest) {
-                    return size() > DEDUP_CACHE_SIZE;
-                }
-            }
+    private static final Set<String> TYPES = Set.of(
+            "book.changed",
+            "trade.executed",
+            "order.changed",
+            "portfolio.changed"
     );
 
-    private final StompNotifier notifier;
+    private final ObjectMapper mapper = new ObjectMapper();
 
-    public MarketEventConsumer(StompNotifier notifier) {
-        this.notifier = notifier;
+    private final StompNotifier notifier;
+    private final RetryPause retryPause;
+    private final MeterRegistry meterRegistry;
+
+    private final Map<UUID, Boolean> processedEvents =
+            new LinkedHashMap<>(CACHE_SIZE, 0.75f, true) {
+
+                @Override
+                protected boolean removeEldestEntry(
+                        Map.Entry<UUID, Boolean> eldest
+                ) {
+                    return size() > CACHE_SIZE;
+                }
+            };
+
+    @FunctionalInterface
+    interface RetryPause {
+
+        void pause(long milliseconds)
+                throws InterruptedException;
     }
 
-    // -------------------------------------------------------------------------
-    // Listener principal
-    // -------------------------------------------------------------------------
+    @Autowired
+    public MarketEventConsumer(
+            StompNotifier notifier,
+            MeterRegistry meterRegistry
+    ) {
+        this(notifier, Thread::sleep, meterRegistry);
+    }
 
-    /**
-     * Consome eventos da fila {@code market.realtime.events} com ack manual.
-     *
-     * <p>A fila, a exchange e os bindings são declarados pelo Market Service
-     * — este consumer apenas se conecta a uma fila já existente.
-     */
-    @RabbitListener(queues = "market.realtime.events", containerFactory = "rabbitListenerContainerFactory")
-    public void onEvent(OutboxEventEnvelope event,
-                        Channel channel,
-                        @Header(AmqpHeaders.DELIVERY_TAG) long deliveryTag) throws IOException {
+    MarketEventConsumer(
+            StompNotifier notifier,
+            RetryPause retryPause
+    ) {
+        this(notifier, retryPause, new SimpleMeterRegistry());
+    }
 
-        // --- Validação básica do envelope ---
-        if (event == null || event.eventId() == null || event.type() == null) {
-            log.warn("Mensagem inválida recebida (envelope nulo ou sem eventId/type). Descartando (nack sem requeue).");
-            channel.basicNack(deliveryTag, false, false);
-            return;
+    MarketEventConsumer(
+            StompNotifier notifier,
+            RetryPause retryPause,
+            MeterRegistry meterRegistry
+    ) {
+        this.notifier = notifier;
+        this.retryPause = retryPause;
+        this.meterRegistry = meterRegistry;
+
+        for (String result : List.of(
+                "processed",
+                "duplicate",
+                "invalid",
+                "retry",
+                "dead_letter"
+        )) {
+            meterRegistry.counter(
+                    "realtime.events",
+                    "result",
+                    result
+            );
         }
+    }
 
-        // --- Deduplicação ---
-        if (seenEventIds.putIfAbsent(event.eventId(), Boolean.TRUE) != null) {
-            log.debug("Evento duplicado ignorado: eventId={} type={}", event.eventId(), event.type());
-            channel.basicAck(deliveryTag, false);
-            return;
-        }
+    private void recordResult(String result) {
+        meterRegistry.counter(
+                "realtime.events",
+                "result",
+                result
+        ).increment();
+    }
 
-        log.info("Evento recebido: eventId={} type={} assetId={} userId={}",
-                event.eventId(), event.type(), event.assetId(), event.userId());
+    @RabbitListener(
+            queues = "market.realtime.events",
+            containerFactory = "rabbitListenerContainerFactory"
+    )
+    public void onEvent(
+            Message message,
+            Channel channel
+    ) throws IOException {
+
+        long deliveryTag =
+                message.getMessageProperties().getDeliveryTag();
+
+        OutboxEventEnvelope event;
 
         try {
-            route(event);
-            channel.basicAck(deliveryTag, false);
-        } catch (Exception ex) {
-            log.error("Erro ao processar eventId={} type={}: {}", event.eventId(), event.type(), ex.getMessage(), ex);
-            // Nack sem requeue — evita loop; DLQ a ser configurada por Jeferson
+
+            event = parse(message);
+
+        } catch (Exception exception) {
+
+            recordResult("invalid");
+            log.warn("realtime_invalid_event: {}",
+                    exception.getClass().getSimpleName());
+
             channel.basicNack(deliveryTag, false, false);
+
+            return;
         }
+
+        if (processedEvents.get(event.eventId()) != null) {
+
+            recordResult("duplicate");
+            log.debug("realtime_duplicate eventId={}",
+                    event.eventId());
+
+            channel.basicAck(deliveryTag, false);
+
+            return;
+        }
+
+        boolean processed = false;
+
+        for (int attempt = 1;
+             attempt <= MAX_ATTEMPTS;
+             attempt++) {
+
+            try {
+
+                route(event);
+
+                processed = true;
+
+                break;
+
+            } catch (RuntimeException exception) {
+
+                log.warn(
+                        "realtime_retry eventId={} attempt={}/{}",
+                        event.eventId(),
+                        attempt,
+                        MAX_ATTEMPTS
+                );
+
+                if (attempt < MAX_ATTEMPTS) {
+                    recordResult("retry");
+
+                    try {
+
+                        retryPause.pause(
+                                1000L * (1L << (attempt - 1))
+                        );
+
+                    } catch (InterruptedException interrupted) {
+
+                        Thread.currentThread().interrupt();
+
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!processed) {
+
+            recordResult("dead_letter");
+            log.error("realtime_dead_letter eventId={} type={}",
+                    event.eventId(),
+                    event.type());
+
+            channel.basicNack(deliveryTag, false, false);
+
+            return;
+        }
+
+        processedEvents.put(event.eventId(), Boolean.TRUE);
+
+        channel.basicAck(deliveryTag, false);
+
+        recordResult("processed");
+        log.debug("realtime_processed eventId={} type={}",
+                event.eventId(),
+                event.type());
     }
 
-    // -------------------------------------------------------------------------
-    // Roteamento por tipo de evento
-    // -------------------------------------------------------------------------
+    private OutboxEventEnvelope parse(Message message)
+            throws IOException {
+
+        JsonNode root = mapper.readTree(message.getBody());
+
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("Envelope invalido.");
+        }
+
+        UUID eventId = parseUuid(
+                requiredText(root, "eventId")
+        );
+
+        String messageId =
+                message.getMessageProperties().getMessageId();
+
+        if (!eventId.toString().equals(messageId)) {
+            throw new IllegalArgumentException("messageId invalido.");
+        }
+
+        String type = requiredText(root, "type");
+
+        if (!TYPES.contains(type)) {
+            throw new IllegalArgumentException("Tipo desconhecido.");
+        }
+
+        JsonNode version = root.path("version");
+
+        if (!version.isIntegralNumber()
+                || !version.canConvertToInt()
+                || version.intValue() != 1) {
+            throw new IllegalArgumentException("Versao invalida.");
+        }
+
+        JsonNode sequence = root.path("sequence");
+
+        if (!sequence.isIntegralNumber()
+                || !sequence.canConvertToLong()
+                || sequence.longValue() <= 0) {
+            throw new IllegalArgumentException("Sequencia invalida.");
+        }
+
+        Instant timestamp = Instant.parse(
+                requiredText(root, "timestamp")
+        );
+
+        String assetId = optionalText(root, "assetId");
+        String userId = optionalText(root, "userId");
+        String correlation = optionalText(root, "correlationId");
+
+        JsonNode data = root.get("data");
+
+        if (data == null || !data.isObject()) {
+            throw new IllegalArgumentException("Payload invalido.");
+        }
+
+        if (assetId != null
+                && !assetId.matches("[A-Za-z0-9_-]+")) {
+            throw new IllegalArgumentException("Ativo invalido.");
+        }
+
+        boolean privateEvent =
+                type.equals("order.changed")
+                || type.equals("portfolio.changed");
+
+        if (privateEvent) {
+
+            if (userId == null) {
+                throw new IllegalArgumentException(
+                        "Evento privado sem destinatario."
+                );
+            }
+
+            userId = parseUuid(userId).toString();
+
+        } else if (userId != null || correlation != null) {
+
+            throw new IllegalArgumentException(
+                    "Evento publico possui campos privados."
+            );
+        }
+
+        if (type.equals("trade.executed") && assetId == null) {
+            throw new IllegalArgumentException(
+                    "Negociacao sem ativo."
+            );
+        }
+
+        return new OutboxEventEnvelope(
+                eventId,
+                type,
+                version.intValue(),
+                assetId,
+                sequence.longValue(),
+                timestamp,
+                correlation == null ? null : parseUuid(correlation),
+                userId,
+                data
+        );
+    }
+
+    private String requiredText(
+            JsonNode root,
+            String field
+    ) {
+
+        String value = optionalText(root, field);
+
+        if (value == null) {
+            throw new IllegalArgumentException(
+                    "Campo obrigatorio ausente: " + field
+            );
+        }
+
+        return value;
+    }
+
+    private String optionalText(
+            JsonNode root,
+            String field
+    ) {
+
+        JsonNode node = root.get(field);
+
+        if (node == null || node.isNull()) {
+            return null;
+        }
+
+        if (!node.isTextual() || node.asText().isBlank()) {
+            throw new IllegalArgumentException(
+                    "Campo invalido: " + field
+            );
+        }
+
+        return node.asText();
+    }
+
+    private UUID parseUuid(String value) {
+
+        UUID uuid = UUID.fromString(value);
+
+        if (!uuid.toString().equalsIgnoreCase(value)) {
+            throw new IllegalArgumentException("UUID invalido.");
+        }
+
+        return uuid;
+    }
 
     private void route(OutboxEventEnvelope event) {
-        if (event.isBookChanged()) {
-            handleBookChanged(event);
-        } else if (event.isTradeExecuted()) {
-            handleTradeExecuted(event);
-        } else if (event.isOrderChanged()) {
-            handleOrderChanged(event);
-        } else if (event.isPortfolioChanged()) {
-            handlePortfolioChanged(event);
-        } else {
-            log.warn("Tipo de evento desconhecido: {} (eventId={}). Ignorando.", event.type(), event.eventId());
+
+        InvalidationPayload payload =
+                InvalidationPayload.of(event);
+
+        switch (event.type()) {
+
+            case "book.changed" -> {
+
+                notifier.notifyMarket(payload);
+
+                if (event.assetId() != null) {
+                    notifier.notifyOrderBook(
+                            event.assetId(),
+                            payload
+                    );
+                }
+            }
+
+            case "trade.executed" -> {
+
+                notifier.notifyTrades(
+                        event.assetId(),
+                        payload
+                );
+
+                notifier.notifyMarket(payload);
+            }
+
+            case "order.changed" ->
+                    notifier.notifyUserOrders(
+                            event.userId(),
+                            payload
+                    );
+
+            case "portfolio.changed" ->
+                    notifier.notifyUserPortfolio(
+                            event.userId(),
+                            payload
+                    );
+
+            default -> throw new IllegalArgumentException(
+                    "Tipo nao suportado."
+            );
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Handlers por tipo
-    // -------------------------------------------------------------------------
+    public record InvalidationPayload(
+            String eventId,
+            String type,
+            String assetId,
+            String timestamp
+    ) {
 
-    /**
-     * book.changed → público.
-     * Notifica o canal geral do mercado e, se houver assetId, o canal específico do livro.
-     * Payload é um objeto de invalidação; clientes devem reconsultar o estado via REST.
-     */
-    private void handleBookChanged(OutboxEventEnvelope event) {
-        InvalidationPayload payload = InvalidationPayload.of(event);
+        static InvalidationPayload of(OutboxEventEnvelope event) {
 
-        // Canal geral sempre recebe
-        notifier.notifyMarket(payload);
-
-        // Canal específico por ativo, se disponível
-        if (event.assetId() != null && !event.assetId().isBlank()) {
-            notifier.notifyOrderBook(event.assetId(), payload);
-        }
-    }
-
-    /**
-     * trade.executed → público.
-     * Notifica o canal de negociações do ativo. Requer assetId no envelope.
-     */
-    private void handleTradeExecuted(OutboxEventEnvelope event) {
-        if (event.assetId() == null || event.assetId().isBlank()) {
-            log.warn("trade.executed sem assetId (eventId={}). Canal /topic/market notificado como fallback.", event.eventId());
-            notifier.notifyMarket(InvalidationPayload.of(event));
-            return;
-        }
-        // Encaminha o data do evento diretamente (tradeId, price, quantity, executedAt)
-        notifier.notifyTrades(event.assetId(), event.data());
-        // Notifica também o canal geral para clientes que monitoram todo o mercado
-        notifier.notifyMarket(InvalidationPayload.of(event));
-    }
-
-    /**
-     * order.changed → privado (somente para o investidor dono da ordem).
-     * Requer userId no envelope; descarta sem requeue se ausente.
-     */
-    private void handleOrderChanged(OutboxEventEnvelope event) {
-        if (!event.isPrivate()) {
-            log.warn("order.changed sem userId (eventId={}). Descartando para evitar vazamento.", event.eventId());
-            return;
-        }
-        // Encaminha o data do evento diretamente (orderId, side, status, price, quantity, etc.)
-        notifier.notifyUserOrders(event.userId(), event.data());
-    }
-
-    /**
-     * portfolio.changed → privado (somente para o investidor).
-     * Requer userId; payload é vazio — cliente deve reconsultar carteira via REST.
-     */
-    private void handlePortfolioChanged(OutboxEventEnvelope event) {
-        if (!event.isPrivate()) {
-            log.warn("portfolio.changed sem userId (eventId={}). Descartando.", event.eventId());
-            return;
-        }
-        notifier.notifyUserPortfolio(event.userId(), InvalidationPayload.of(event));
-    }
-
-    // -------------------------------------------------------------------------
-    // Payload de invalidação
-    // -------------------------------------------------------------------------
-
-    /**
-     * Payload mínimo enviado ao cliente para eventos de invalidação de cache
-     * (book.changed, portfolio.changed).
-     * O cliente deve reconsultar o estado atual via REST ao receber este payload.
-     */
-    public record InvalidationPayload(String eventId, String type, String assetId, String timestamp) {
-        static InvalidationPayload of(OutboxEventEnvelope e) {
             return new InvalidationPayload(
-                    e.eventId() != null ? e.eventId().toString() : null,
-                    e.type(),
-                    e.assetId(),
-                    e.timestamp() != null ? e.timestamp().toString() : null
+                    event.eventId().toString(),
+                    event.type(),
+                    event.assetId(),
+                    event.timestamp().toString()
             );
         }
     }

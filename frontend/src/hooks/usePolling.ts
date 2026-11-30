@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 
-export const POLLING_INTERVAL_MS = Number(import.meta.env.VITE_POLLING_INTERVAL_MS ?? 2000);
+export const POLLING_INTERVAL_MS =
+  Number(import.meta.env.VITE_POLLING_INTERVAL_MS ?? 2000);
 
 interface PollingState<T> {
   data: T | null;
@@ -10,51 +16,139 @@ interface PollingState<T> {
   refresh: () => Promise<void>;
 }
 
-/**
- * Busca dados periodicamente. É a "atualização básica" do Home Broker na Parte 1;
- * na etapa seguinte será substituída por WebSocket/STOMP (realtime-service).
- */
+interface RequestState<T> {
+  fetcher: () => Promise<T>;
+  active: boolean;
+  running: boolean;
+  pending: boolean;
+}
+
 export function usePolling<T>(
   fetcher: (() => Promise<T>) | null,
   intervalMs: number = POLLING_INTERVAL_MS,
 ): PollingState<T> {
+
   const [data, setData] = useState<T | null>(null);
+
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(fetcher !== null);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const fetcherRef = useRef(fetcher);
-  fetcherRef.current = fetcher;
+
+  const [loading, setLoading] =
+    useState(fetcher !== null);
+
+  const [lastUpdated, setLastUpdated] =
+    useState<Date | null>(null);
+
+  const current =
+    useRef<RequestState<T> | null>(null);
 
   const refresh = useCallback(async () => {
-    const current = fetcherRef.current;
-    if (!current) return;
-    try {
-      const result = await current();
-      // Ignora respostas de um fetcher antigo (ex.: troca de ativo selecionado).
-      if (fetcherRef.current !== current) return;
-      setData(result);
-      setError(null);
-      setLastUpdated(new Date());
-    } catch (err) {
-      if (fetcherRef.current !== current) return;
-      setError(err instanceof Error ? err.message : 'Erro desconhecido');
-    } finally {
-      if (fetcherRef.current === current) setLoading(false);
+
+    const request = current.current;
+
+    if (!request || !request.active) {
+      return;
     }
+
+    if (request.running) {
+      request.pending = true;
+      return;
+    }
+
+    request.running = true;
+
+    try {
+      do {
+        request.pending = false;
+
+        try {
+          const result = await request.fetcher();
+
+          if (!request.active) return;
+
+          setData(result);
+          setError(null);
+          setLastUpdated(new Date());
+
+        } catch (err) {
+
+          if (!request.active) return;
+
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Erro desconhecido',
+          );
+
+        } finally {
+
+          if (request.active) {
+            setLoading(false);
+          }
+        }
+
+      } while (request.active && request.pending);
+
+    } finally {
+      request.running = false;
+    }
+
   }, []);
 
   useEffect(() => {
+
     setData(null);
     setError(null);
+    setLastUpdated(null);
+
     if (!fetcher) {
+      current.current = null;
       setLoading(false);
       return;
     }
+
+    const request: RequestState<T> = {
+      fetcher,
+      active: true,
+      running: false,
+      pending: false,
+    };
+
+    current.current = request;
+
     setLoading(true);
+
     void refresh();
-    const id = window.setInterval(() => void refresh(), intervalMs);
-    return () => window.clearInterval(id);
+
+    return () => {
+      request.active = false;
+
+      if (current.current === request) {
+        current.current = null;
+      }
+    };
+
+  }, [fetcher, refresh]);
+
+  useEffect(() => {
+
+    if (!fetcher || intervalMs <= 0) {
+      return;
+    }
+
+    const timer = window.setInterval(
+      () => void refresh(),
+      intervalMs,
+    );
+
+    return () => window.clearInterval(timer);
+
   }, [fetcher, intervalMs, refresh]);
 
-  return { data, error, loading, lastUpdated, refresh };
+  return {
+    data,
+    error,
+    loading,
+    lastUpdated,
+    refresh,
+  };
 }
