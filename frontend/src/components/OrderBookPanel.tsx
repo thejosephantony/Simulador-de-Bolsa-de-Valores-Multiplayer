@@ -1,9 +1,11 @@
-import type { BookLevel, OrderBook } from '../api/types';
-import { formatMoney, formatQuantity } from '../utils/format';
+import type { Asset, BookLevel, OrderBook } from '../api/types';
+import { formatMoney, formatPercent, formatQuantity, trendClass } from '../utils/format';
 
 interface Props {
+  asset: Asset | null;
   book: OrderBook | null;
   loading: boolean;
+  error?: string | null;
   onPickPrice: (price: number) => void;
 }
 
@@ -30,7 +32,9 @@ function Side({
         <thead>
           <tr>
             <th>Preço</th>
-            <th className="right">Qtd.</th>
+            <th className="right" title="Quantidade restante das ordens ativas">
+              Qtd. rest.
+            </th>
             <th className="right">Ordens</th>
           </tr>
         </thead>
@@ -49,8 +53,8 @@ function Side({
                 style={{ ['--depth' as string]: `${(level.quantity / maxQty) * 100}%` }}
               >
                 <td className="num price">{formatMoney(level.price)}</td>
-                <td className="num">{formatQuantity(level.quantity)}</td>
-                <td className="num muted">{level.orderCount}</td>
+                <td className="num right">{formatQuantity(level.quantity)}</td>
+                <td className="num right muted">{level.orderCount}</td>
               </tr>
             ))
           )}
@@ -60,15 +64,76 @@ function Side({
   );
 }
 
-export function OrderBookPanel({ book, loading, onPickPrice }: Props) {
-  if (!book) {
+export function OrderBookPanel({ asset, book, loading, error = null, onPickPrice }: Props) {
+  if (!asset && !book) {
     return <p className="muted empty">{loading ? 'Carregando livro…' : 'Selecione um ativo.'}</p>;
   }
 
   return (
-    <div className="book">
-      <Side title="Compra" levels={book.buys} className="buy" onPickPrice={onPickPrice} />
-      <Side title="Venda" levels={book.sells} className="sell" onPickPrice={onPickPrice} />
+    <div className="book-wrap">
+      {asset && (
+        <dl className="market-strip">
+          <div>
+            <dt>Preço atual</dt>
+            <dd className="num">{formatMoney(asset.currentPrice)}</dd>
+          </div>
+          <div>
+            <dt>Variação</dt>
+            <dd className={`num ${trendClass(asset.priceChangePercent)}`}>
+              {formatPercent(asset.priceChangePercent)}
+            </dd>
+          </div>
+          <div>
+            <dt>Vol. negociado</dt>
+            <dd className="num">{formatQuantity(asset.tradedVolume)}</dd>
+          </div>
+          <div>
+            <dt>Melhor compra</dt>
+            <dd className="num">
+              {asset.bestBid !== null ? (
+                <button
+                  type="button"
+                  className="price-link up"
+                  onClick={() => onPickPrice(asset.bestBid!)}
+                  title="Usar melhor compra na ordem"
+                >
+                  {formatMoney(asset.bestBid)}
+                </button>
+              ) : (
+                <span className="muted">—</span>
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>Melhor venda</dt>
+            <dd className="num">
+              {asset.bestAsk !== null ? (
+                <button
+                  type="button"
+                  className="price-link down"
+                  onClick={() => onPickPrice(asset.bestAsk!)}
+                  title="Usar melhor venda na ordem"
+                >
+                  {formatMoney(asset.bestAsk)}
+                </button>
+              ) : (
+                <span className="muted">—</span>
+              )}
+            </dd>
+          </div>
+        </dl>
+      )}
+
+      {error && <div className="alert error">{error}</div>}
+
+      {!book ? (
+        <p className="muted empty">{loading ? 'Carregando livro…' : 'Livro indisponível.'}</p>
+      ) : (
+        <div className="book">
+          <Side title="Compra" levels={book.buys} className="buy" onPickPrice={onPickPrice} />
+          <Side title="Venda" levels={book.sells} className="sell" onPickPrice={onPickPrice} />
+        </div>
+      )}
     </div>
   );
 }

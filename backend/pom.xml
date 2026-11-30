@@ -24,6 +24,7 @@
         <module>market-service</module>
         <module>portfolio-service</module>
         <module>agent-service</module>
+        <module>realtime-service</module>
     </modules>
 
     <properties>

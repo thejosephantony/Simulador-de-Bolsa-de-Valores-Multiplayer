@@ -8,9 +8,23 @@ export const formatQuantity = (value: number) => integer.format(value);
 export const formatTime = (value: Date | string) => time.format(new Date(value));
 export const formatDateTime = (value: Date | string) => dateTime.format(new Date(value));
 
+export function formatSignedMoney(value: number) {
+  if (value > 0) return `+${currency.format(value)}`;
+  return currency.format(value);
+}
+
+export function formatPercent(percent: number) {
+  const sign = percent > 0 ? '+' : '';
+  return `${sign}${percent.toFixed(2).replace('.', ',')}%`;
+}
+
+export function trendClass(value: number): 'up' | 'down' | 'flat' {
+  if (value > 0) return 'up';
+  if (value < 0) return 'down';
+  return 'flat';
+}
+
 export function formatVariation(current: number, initial: number) {
   if (initial === 0) return '0,00%';
-  const pct = ((current - initial) / initial) * 100;
-  const sign = pct > 0 ? '+' : '';
-  return `${sign}${pct.toFixed(2).replace('.', ',')}%`;
+  return formatPercent(((current - initial) / initial) * 100);
 }
