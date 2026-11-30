@@ -1,0 +1,68 @@
+EXTRATOS DE LOGS FORNECIDOS PELO OPERADOR — 30/11/2026
+Seleção de linhas (não são logs integrais). Sem endereços IP públicos ou chaves SSH.
+
+=== Texto colado(20261130-155515).txt ===
+Docker Compose version v5.8.1
+Hello from Docker!
+Mem:           909Mi       369Mi       133Mi       2.8Mi       523Mi       540Mi
+/dev/root        38G  2.7G   36G   7% /
+
+=== Texto colado(20261130-160630).txt ===
+[+] build 6/6
+ ✔ Image simulador-bolsa-frontend          Built                                                                  216.7s
+ ✔ Image simulador-bolsa-market-service    Built                                                                  216.8s
+ ✔ Image simulador-bolsa-auth-service      Built                                                                  216.7s
+ ✔ Image simulador-bolsa-portfolio-service Built                                                                  216.7s
+ ✔ Image simulador-bolsa-agent-service     Built                                                                  216.6s
+ ✔ Image simulador-bolsa-realtime-service  Built                                                                  216.8s
+    echo "=== Servico na porta $port ==="
+=== Servico na porta 8081 ===
+{"groups":["liveness","readiness"],"status":"UP"}
+=== Servico na porta 8082 ===
+=== Servico na porta 8083 ===
+=== Servico na porta 8084 ===
+=== Servico na porta 8085 ===
+curl: (7) Failed to connect to localhost port 8085 after 0 ms: Couldn't connect to server
+
+=== Texto colado(20261130-160742).txt ===
+stock-market-realtime  | Caused by: com.rabbitmq.client.ShutdownSignalException: channel error; protocol method: #method<channel.close>(reply-code=404, reply-text=NOT_FOUND - no queue 'market.realtime.events' in vhost '/', class-id=50, method-id=10)
+stock-market-rabbitmq-setup  | DLQ configurada: market.realtime.events -> market.events.dlx -> market.realtime.events.dlq
+Estado do contêiner (trecho): "Status":"exited", "OOMKilled":false, "ExitCode":1
+
+=== Texto colado(20261130-160943).txt ===
+stock-market-realtime  | Caused by: com.fasterxml.jackson.databind.exc.InvalidDefinitionException: Java 8 date/time type `java.time.Instant` not supported by default: add Module "com.fasterxml.jackson.datatype:jackson-datatype-jsr310" to enable handling (or disable `MapperFeature.REQUIRE_HANDLERS_FOR_JAVA8_TIMES`)
+market.realtime.events  0       0       1
+market.realtime.events.dlq      813     0       0
+
+=== Texto colado(20261130-162235).txt ===
+[+] build 2/2
+ ✔ Image simulador-bolsa-frontend         Built                                                                     51.4s
+ ✔ Image simulador-bolsa-realtime-service Built                                                                     51.3s
+market.realtime.events  12      0       0
+market.realtime.events.dlq      927     0       0
+
+=== Texto colado(20261130-162318).txt ===
+market.realtime.events.dlq      927     0       0
+  | grep '^realtime_events_total'
+realtime_events_total{result="dead_letter"} 0.0
+realtime_events_total{result="duplicate"} 0.0
+realtime_events_total{result="invalid"} 0.0
+realtime_events_total{result="processed"} 12.0
+realtime_events_total{result="retry"} 0.0
+market.realtime.events  0       0       1
+stock-market-realtime  | 2026-11-30T16:22:30.651Z  INFO 1 --- [realtime-service] [           main] b.u.s.r.RealtimeServiceApplication       : Started RealtimeServiceApplication in 13.525 seconds (process running for 15.993)
+{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","instance":"auth-service:8081","job":"services"},"value":[1796055792.784,"1"]},{"metric":{"__name__":"up","instance":"rabbitmq:15692","job":"rabbitmq"},"value":[1796055792.784,"1"]},{"metric":{"__name__":"up","instance":"market-service:8082","job":"services"},"value":[1796055792.784,"1"]},{"metric":{"__name__":"up","instance":"portfolio-service:8083","job":"services"},"value":[1796055792.784,"1"]},{"metric":{"__name__":"up","instance":"agent-service:8084","job":"services"},"value":[1796055792.784,"0"]},{"metric":{"__name__":"up","instance":"realtime-service:8085","job":"services"},"value":[1796055792.784,"1"]}]}}ubuntu@ip-172-31-20-36:~/simulador-bolsa-teste$
+
+=== Texto colado(20261130-162557).txt ===
+OK: dois investidores conectados
+OK: multiplas abas contam apenas uma vez
+OK: notificacao publica para os dois clientes
+OK: mensagem duplicada identificada
+OK: evento privado isolado por investidor
+OK: inscricao direta em fila bloqueada
+OK: conexao sem token bloqueada
+OK: mensagem invalida encaminhada para DLQ
+OK: metricas coletadas pelo Prometheus
+OK: presenca atualizada apos desconexao
+REALTIME SMOKE TEST PASSED
+ ✔ Container stock-market-realtime Healthy                                                                          15.9s
