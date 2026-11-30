@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { marketApi, portfolioApi } from '../api/endpoints';
+import { marketApi, portfolioApi, realtimeApi } from '../api/endpoints';
 import type { Asset } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { AssetList } from '../components/AssetList';
@@ -22,6 +22,7 @@ export function HomeBrokerPage() {
   const realtimeStatus = useRealtime(token, () => invalidate.current());
   const interval = realtimeStatus === 'online' ? 30000 : POLLING_INTERVAL_MS;
 
+  const presence = usePolling(realtimeApi.presence, 5000);
   const assets = usePolling(marketApi.listAssets, interval);
   const portfolio = usePolling(portfolioApi.me, interval);
   const orders = usePolling(marketApi.listMyOrders, interval);
@@ -95,6 +96,9 @@ export function HomeBrokerPage() {
             <span className="num muted">
               Disp. {formatMoney(portfolio.data.availableBalance)} · Patrim. {formatMoney(portfolio.data.equity)}
             </span>
+          )}
+          {realtimeStatus === 'online' && !presence.error && presence.data && (
+            <span className="muted">Online: {presence.data.connectedInvestors}</span>
           )}
           <strong>{user?.username}</strong>
           <button type="button" className="btn ghost small" onClick={logout}>

@@ -4,6 +4,7 @@ export const API_URLS = {
   auth: import.meta.env.VITE_AUTH_API_URL ?? 'http://localhost:8081',
   market: import.meta.env.VITE_MARKET_API_URL ?? 'http://localhost:8082',
   portfolio: import.meta.env.VITE_PORTFOLIO_API_URL ?? 'http://localhost:8083',
+  realtime: import.meta.env.VITE_REALTIME_API_URL ?? 'http://localhost:8085',
 };
 
 export class ApiError extends Error {

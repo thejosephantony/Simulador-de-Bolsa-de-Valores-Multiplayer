@@ -1,5 +1,11 @@
 # Simulador de Bolsa de Valores Multiplayer
 
+> Branch experimental de referência, com assistência de IA. Não é a entrega acadêmica do grupo. Consulte [escopo e limitações](docs/architecture/referencia-realtime.md) e [diagrama da implementação](docs/diagrams/arquitetura-referencia.md). A arquitetura proposta histórica abaixo não deve ser confundida com a implementação atual.
+
+### Execução da referência (ambiente local de testes)
+
+Com Docker e Compose instalados, execute `docker compose up -d --build` a partir da raiz. Home Broker: http://localhost:5173. Auth 8081, Market 8082, Portfolio 8083, agentes 8084, Realtime 8085, Grafana 3000 e Prometheus 9090. Use as contas de demonstração de [docs/seeds.md](docs/seeds.md) somente localmente. `docker compose ps` e `docker compose logs realtime-service` ajudam a verificar a inicialização. `docker compose down` encerra os serviços sem excluir volumes. Os scripts de falha e concorrência devem ser executados somente em ambiente descartável. Veja [relatório de carga](docs/relatorio-carga-falhas.md) para resultados anteriores à referência.
+
 Projeto acadêmico desenvolvido para a disciplina de **Sistemas Distribuídos** da **Universidade Federal de Sergipe (UFS)**.
 
 O objetivo é construir um **mercado financeiro virtual distribuído**, no qual múltiplos investidores possam se conectar simultaneamente, consultar ativos, enviar ordens de compra e venda e acompanhar, em tempo real, as alterações provocadas pelas negociações.

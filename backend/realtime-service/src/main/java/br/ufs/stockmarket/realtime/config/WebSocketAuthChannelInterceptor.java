@@ -26,7 +26,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
     private final JwtDecoder decoder;
-    private final Map<String, Instant> expirations = new ConcurrentHashMap<>();
+    private record Session(String userId, Instant expiresAt) {}
+    private final Map<String, Session> sessions = new ConcurrentHashMap<>();
 
     public WebSocketAuthChannelInterceptor(JwtDecoder decoder) {
         this.decoder = decoder;
@@ -56,7 +57,7 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
                     throw new AccessDeniedException("Sessão inválida ou expirada.");
                 }
                 headers.setUser(new JwtAuthenticationToken(jwt, List.of(), userId));
-                expirations.put(headers.getSessionId(), expiration);
+                sessions.put(headers.getSessionId(), new Session(userId, expiration));
                 headers.removeNativeHeader("Authorization");
                 return message;
             } catch (JwtException | IllegalArgumentException ex) {
@@ -97,14 +98,23 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
                     return message;
                 }
                 String sessionId = SimpMessageHeaderAccessor.getSessionId(message.getHeaders());
-                Instant expiration = sessionId == null ? null : expirations.get(sessionId);
-                return expiration != null && expiration.isAfter(Instant.now()) ? message : null;
+                Session session = sessionId == null ? null : sessions.get(sessionId);
+                return session != null && session.expiresAt().isAfter(Instant.now()) ? message : null;
             }
         };
     }
 
+    public long connectedInvestors() {
+        Instant now = Instant.now();
+        return sessions.values().stream()
+                .filter(session -> session.expiresAt().isAfter(now))
+                .map(Session::userId)
+                .distinct()
+                .count();
+    }
+
     @EventListener
     public void disconnected(SessionDisconnectEvent event) {
-        expirations.remove(event.getSessionId());
+        sessions.remove(event.getSessionId());
     }
 }

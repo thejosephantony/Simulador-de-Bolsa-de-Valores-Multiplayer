@@ -92,3 +92,7 @@ export const marketApi = {
 export const portfolioApi = {
   me: () => request<Portfolio>(API_URLS.portfolio, '/api/v1/portfolio/me'),
 };
+
+export const realtimeApi = {
+  presence: () => request<{ connectedInvestors: number }>(API_URLS.realtime, '/api/v1/realtime/presence'),
+};
