@@ -264,6 +264,4 @@ Os diretórios `backend/gateway` e `backend/ai-service` pertencem ao planejament
 
 **Professor:** Rafael Oliveira Vasconcelos. **Disciplina:** Sistemas Distribuídos (COMP0470), UFS, 2026.
 
-A assistência de IA está registrada na documentação e no [histórico do PR #11](https://github.com/thejosephantony/Simulador-de-Bolsa-de-Valores-Multiplayer/pull/11#issuecomment-7285586052), com autorização informada pelo integrante.
-
 Projeto acadêmico. Não envolve dinheiro real e não constitui recomendação de investimento. Não há licença de software formalmente definida neste README.
