@@ -1,1149 +1,269 @@
 # Simulador de Bolsa de Valores Multiplayer
 
-Projeto acadêmico desenvolvido para a disciplina de **Sistemas Distribuídos** da **Universidade Federal de Sergipe (UFS)**.
+**Universidade Federal de Sergipe (UFS) · Sistemas Distribuídos — COMP0470**
 
-O objetivo é construir um **mercado financeiro virtual distribuído**, no qual múltiplos investidores possam se conectar simultaneamente, consultar ativos, enviar ordens de compra e venda e acompanhar, em tempo real, as alterações provocadas pelas negociações.
+Mercado financeiro virtual em que investidores humanos e automatizados negociam ativos simultaneamente. O projeto utiliza o domínio financeiro para estudar concorrência, consistência transacional, comunicação distribuída, recuperação de falhas e observabilidade.
 
-Mais do que reproduzir funcionalidades de uma bolsa de valores, o projeto utiliza esse domínio como cenário para explorar conceitos fundamentais de Sistemas Distribuídos, como **concorrência, consistência, ordenação de eventos, comunicação entre serviços, sincronização de estado, tolerância a falhas, escalabilidade e observabilidade**.
+[![CI](https://github.com/thejosephantony/Simulador-de-Bolsa-de-Valores-Multiplayer/actions/workflows/backend-ci.yml/badge.svg?branch=main)](https://github.com/thejosephantony/Simulador-de-Bolsa-de-Valores-Multiplayer/actions/workflows/backend-ci.yml) ![Java 21](https://img.shields.io/badge/Java-21-354b61) ![React](https://img.shields.io/badge/React-18-354b61) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-354b61) ![Docker](https://img.shields.io/badge/Docker-Compose-354b61)
 
----
+[Execução](#execução) · [Arquitetura](#arquitetura) · [Consistência e comunicação](#consistência-e-comunicação) · [Resultados](#resultados) · [Documentação](#documentação)
 
-## 1. Objetivos
+![Home Broker: negociação e carteira do investidor](docs/validacao-aws/docs/evidencias/05-comprador.jpeg)
 
-O sistema deverá permitir que vários investidores operem simultaneamente sobre um mesmo mercado virtual.
+*Home Broker durante a validação de negociação na AWS, em 30/11/2026. Captura da versão anterior à atualização WebSocket.*
 
-Entre os principais objetivos estão:
+## Visão geral
 
-- permitir múltiplos clientes conectados simultaneamente;
-- autenticar e identificar cada investidor;
-- disponibilizar um Home Broker simplificado;
-- manter ativos virtuais negociáveis;
-- processar ordens de compra e venda;
-- manter um Livro de Ofertas;
-- executar negociações por meio de um Matching Engine;
-- sincronizar o estado do mercado entre os clientes;
-- persistir dados relevantes;
-- disponibilizar investidores automatizados;
-- tratar desconexões e falhas controladas;
-- executar testes de concorrência e carga;
-- coletar logs e métricas do sistema.
+A primeira entrega (21/10/2026) apresentou autenticação, catálogo, ordens, livro de ofertas e persistência, com atualização por polling HTTP. A segunda entrega (30/11/2026) incorporou o núcleo de negociação e os mecanismos distribuídos. A integração foi concluída no [PR #11](https://github.com/thejosephantony/Simulador-de-Bolsa-de-Valores-Multiplayer/pull/11), com CI aprovada após o merge na `main`.
 
----
+- Home Broker com cinco ativos fictícios, preços, volume acumulado, melhores ofertas, carteira, ordens e histórico de trades.
+- Ordens limitadas de compra e venda, execução parcial ou total, cancelamento, reserva e liquidação.
+- Autenticação JWT, autorização das operações e isolamento das notificações privadas.
+- Atualização por WebSocket/STOMP, presença de investidores, reconexão e contingência por polling.
+- Dois investidores automatizados: Market Maker e Momentum, operando pelas mesmas APIs dos usuários.
+- Transactional Outbox, RabbitMQ, DLQ, métricas e testes automatizados.
 
-## 2. Conceitos de Sistemas Distribuídos explorados
+## Execução
 
-O projeto foi planejado para trabalhar, de forma prática, os seguintes tópicos:
+### Pré-requisitos
 
-### Concorrência
+Git, Docker Engine ou Docker Desktop com Docker Compose v2 compatível e navegador. Não é necessário instalar Java, Maven ou Node.js no host para a execução em contêineres. A implantação foi validada em uma EC2 com 2 vCPUs e aproximadamente 7,6 GiB de RAM disponíveis; o consumo varia conforme o ambiente.
 
-Vários investidores podem enviar ordens simultaneamente. O sistema deve impedir condições de corrida e operações inconsistentes.
-
-Exemplo:
-
-```text
-Saldo disponível: R$ 1.000
-
-Cliente A → ordem de compra de R$ 800
-Cliente B → ordem de compra de R$ 700
-```
-
-As duas operações não podem consumir o mesmo saldo simultaneamente.
-
-### Consistência
-
-As partes críticas do sistema devem utilizar consistência forte, especialmente:
-
-- saldo;
-- carteira;
-- ordens;
-- negociações;
-- estado interno do Matching Engine.
-
-Informações secundárias poderão utilizar consistência eventual, como:
-
-- ranking;
-- dashboards;
-- métricas;
-- notificações;
-- dados analíticos.
-
-### Ordenação de eventos
-
-As ordens deverão seguir a política:
-
-```text
-Prioridade de preço + prioridade temporal
-```
-
-Para ordens de compra:
-
-1. maior preço;
-2. em caso de empate, ordem mais antiga.
-
-Para ordens de venda:
-
-1. menor preço;
-2. em caso de empate, ordem mais antiga.
-
-### Comunicação distribuída
-
-O sistema poderá combinar:
-
-- HTTP/REST;
-- WebSocket;
-- mensageria assíncrona.
-
-### Tolerância a falhas
-
-O sistema deverá considerar situações como:
-
-- desconexão de clientes;
-- reconexão;
-- indisponibilidade temporária de serviços;
-- mensagens duplicadas;
-- timeouts;
-- falhas de comunicação;
-- recuperação de estado.
-
-### Escalabilidade
-
-A aplicação será submetida a diferentes níveis de carga para análise de:
-
-- latência;
-- throughput;
-- ordens processadas por segundo;
-- negociações executadas por segundo;
-- consumo de CPU;
-- uso de memória;
-- comportamento sob sobrecarga.
-
----
-
-## 3. Arquitetura proposta
-
-A arquitetura inicial será baseada em serviços independentes executados em contêineres.
-
-```text
-                         ┌─────────────────────────┐
-                         │      Home Broker        │
-                         │ React + TypeScript      │
-                         └────────────┬────────────┘
-                                      │
-                               REST / WebSocket
-                                      │
-                         ┌────────────▼────────────┐
-                         │       API Gateway       │
-                         │       Spring Boot       │
-                         └────────────┬────────────┘
-                                      │
-              ┌───────────────────────┼───────────────────────┐
-              │                       │                       │
-              ▼                       ▼                       ▼
-     ┌────────────────┐     ┌─────────────────┐     ┌────────────────┐
-     │  Auth Service  │     │ Market Service  │     │Portfolio Svc   │
-     │                │     │                 │     │                │
-     │ Users / JWT    │     │ Matching Engine │     │ Saldo          │
-     │ Sessions       │     │ Order Book      │     │ Carteira       │
-     └────────────────┘     │ Trades          │     │ Patrimônio     │
-                            └────────┬────────┘     └────────┬───────┘
-                                     │                       │
-                                     └───────────┬───────────┘
-                                                 │
-                                          ┌──────▼───────┐
-                                          │   RabbitMQ   │
-                                          └──────┬───────┘
-                                                 │
-                         ┌───────────────────────┼──────────────────────┐
-                         │                       │                      │
-                         ▼                       ▼                      ▼
-                ┌────────────────┐     ┌────────────────┐    ┌────────────────┐
-                │ Realtime Svc   │     │ Agent Service  │    │ Analytics Svc  │
-                │ WebSocket      │     │ Bots / IA      │    │ Métricas/Rank  │
-                └────────────────┘     └───────┬────────┘    └────────────────┘
-                                               │
-                                         ┌─────▼─────┐
-                                         │ AI Service│
-                                         │  Python   │
-                                         │ FastAPI   │
-                                         └───────────┘
-```
-
----
-
-## 4. Stack tecnológica
-
-### Frontend
-
-- React
-- TypeScript
-- Vite
-- Tailwind CSS
-- TanStack Query
-- Axios
-- WebSocket / STOMP
-- Recharts
-
-### Backend
-
-- Java 21
-- Spring Boot 4.1.1
-- Spring Web
-- Spring Data JPA
-- Spring Security
-- Spring WebSocket
-- Spring AMQP
-- Spring Validation
-- Spring Actuator
-- Micrometer
-- Resilience4j
-
-### Dados
-
-- PostgreSQL
-- Redis
-
-### Mensageria
-
-- RabbitMQ
-
-### Inteligência Artificial
-
-- agentes baseados em regras em Java;
-- Python;
-- FastAPI;
-- Pandas;
-- NumPy;
-- scikit-learn.
-
-### Infraestrutura e observabilidade
-
-- Docker
-- Docker Compose
-- Prometheus
-- Grafana
-- GitHub Actions
-- k6
-
----
-
-## 5. Componentes
-
-### API Gateway
-
-Responsável por centralizar o acesso dos clientes aos serviços internos.
-
-Principais responsabilidades:
-
-- roteamento;
-- autenticação;
-- controle de acesso;
-- tratamento uniforme de requisições.
-
-### Auth Service
-
-Responsável por:
-
-- cadastro;
-- login;
-- autenticação;
-- emissão e validação de JWT;
-- gerenciamento de sessão;
-- identificação do investidor.
-
-### Market Service
-
-Componente central do mercado.
-
-Responsável por:
-
-- recebimento de ordens;
-- validação;
-- Livro de Ofertas;
-- Matching Engine;
-- execução das negociações;
-- atualização do preço dos ativos.
-
-### Portfolio Service
-
-Responsável por:
-
-- saldo;
-- carteira;
-- posições;
-- preço médio;
-- patrimônio;
-- lucro e prejuízo.
-
-### Realtime Service
-
-Responsável por distribuir atualizações aos clientes por WebSocket.
-
-Exemplos:
-
-- alteração do Livro de Ofertas;
-- execução de ordem;
-- alteração de preço;
-- atualização de carteira;
-- rejeição de ordem;
-- eventos do mercado.
-
-### Agent Service
-
-Responsável pelos investidores automatizados.
-
-Perfis inicialmente previstos:
-
-- Market Maker;
-- Momentum;
-- Contrarian;
-- Conservador;
-- Agressivo.
-
-### AI Service
-
-Serviço opcional para estratégias de Machine Learning.
-
-O serviço poderá receber dados recentes do mercado e produzir sinais como:
-
-```json
-{
-  "asset": "TECH3",
-  "prediction": "UP",
-  "confidence": 0.76
-}
-```
-
-O modelo não executará negociações diretamente. O resultado será utilizado por um agente, que enviará uma ordem normal ao mercado.
-
----
-
-## 6. Matching Engine
-
-O Matching Engine será o componente responsável por determinar quando ordens de compra e venda podem ser executadas.
-
-### Compra
-
-```text
-1. maior preço;
-2. menor timestamp/sequence number.
-```
-
-### Venda
-
-```text
-1. menor preço;
-2. menor timestamp/sequence number.
-```
-
-Exemplo:
-
-```text
-SELL
-
-100 ações @ R$ 100
-200 ações @ R$ 101
-
-BUY
-
-250 ações @ R$ 102
-```
-
-Resultado esperado:
-
-```text
-Trade 1 → 100 ações @ R$ 100
-Trade 2 → 150 ações @ R$ 101
-```
-
-A ordem de compra é totalmente executada e restam:
-
-```text
-50 ações @ R$ 101
-```
-
-no lado de venda.
-
-O Matching Engine também deverá tratar:
-
-- execução parcial;
-- múltiplos matches;
-- ordens concorrentes;
-- saldo reservado;
-- ativos reservados;
-- atomicidade;
-- idempotência.
-
----
-
-## 7. Livro de Ofertas
-
-Cada ativo possuirá um Livro de Ofertas independente.
-
-Exemplo:
-
-```text
-TECH3
-
-VENDA
---------------------------------
-R$ 105,00 | 100 ações
-R$ 106,00 | 200 ações
-R$ 108,00 | 500 ações
-
-COMPRA
---------------------------------
-R$ 102,00 | 150 ações
-R$ 101,00 | 300 ações
-R$  99,00 | 200 ações
-```
-
-Enquanto:
-
-```text
-bestBid < bestAsk
-```
-
-não há negociação.
-
-Quando:
-
-```text
-bestBid >= bestAsk
-```
-
-o Matching Engine poderá executar o casamento das ordens.
-
----
-
-## 8. Fluxo de uma ordem
-
-```text
-Cliente
-   │
-   ▼
-API Gateway
-   │
-   ▼
-Market Service
-   │
-   ├── valida autenticação
-   ├── valida saldo/ativos
-   ├── valida parâmetros
-   │
-   ▼
-Matching Engine
-   │
-   ├── insere no livro
-   │
-   └── ou encontra match
-           │
-           ▼
-        Trade
-           │
-           ▼
-       RabbitMQ
-      ┌────┼─────────────┐
-      ▼    ▼             ▼
-Portfolio Realtime   Analytics
-      │    │
-      ▼    ▼
-   Banco  WebSocket
-```
-
-Fluxo observável esperado:
-
-```text
-ORDER_RECEIVED
-       ↓
-ORDER_VALIDATED
-       ↓
-ORDER_BOOK_INSERTED
-       ↓
-MATCH_FOUND
-       ↓
-TRADE_EXECUTED
-       ↓
-PORTFOLIO_UPDATED
-       ↓
-CLIENTS_NOTIFIED
-```
-
----
-
-## 9. Estados de uma ordem
-
-Uma ordem poderá assumir estados como:
-
-```text
-PENDING
-OPEN
-PARTIALLY_FILLED
-FILLED
-CANCELLED
-REJECTED
-```
-
-Modelo conceitual:
-
-```text
-Order
-├── id
-├── userId
-├── assetId
-├── side
-├── price
-├── quantity
-├── remainingQuantity
-├── status
-├── sequenceNumber
-└── createdAt
-```
-
----
-
-## 10. Persistência
-
-O PostgreSQL será utilizado para armazenar o estado persistente do sistema.
-
-Principais entidades:
-
-```text
-users
-assets
-accounts
-portfolio_positions
-orders
-trades
-market_events
-transactions
-```
-
-O Redis será utilizado para informações de acesso rápido ou natureza efêmera, como:
-
-```text
-preços atuais
-best bid
-best ask
-sessões
-usuários conectados
-ranking temporário
-cache de mercado
-```
-
----
-
-## 11. Comunicação assíncrona
-
-O RabbitMQ será utilizado para desacoplar componentes.
-
-Eventos previstos:
-
-```text
-ORDER_RECEIVED
-ORDER_VALIDATED
-ORDER_REJECTED
-
-ORDER_BOOK_UPDATED
-
-MATCH_FOUND
-TRADE_EXECUTED
-
-BALANCE_UPDATED
-PORTFOLIO_UPDATED
-
-MARKET_PRICE_CHANGED
-
-CLIENT_NOTIFICATION
-```
-
-Exemplo:
-
-```json
-{
-  "event": "TRADE_EXECUTED",
-  "asset": "TECH3",
-  "price": 35.72,
-  "quantity": 100
-}
-```
-
----
-
-## 12. Atualização em tempo real
-
-O Home Broker deverá receber atualizações sem recarregar a página.
-
-Exemplos de canais:
-
-```text
-/topic/market
-/topic/orderbook/{asset}
-/topic/trades/{asset}
-
-/user/queue/orders
-/user/queue/portfolio
-/user/queue/notifications
-```
-
-As atualizações poderão incluir:
-
-- novo preço;
-- negociação executada;
-- atualização do livro;
-- status da ordem;
-- atualização da carteira;
-- evento econômico;
-- falha e reconexão.
-
----
-
-## 13. Home Broker
-
-A interface deverá apresentar, no mínimo:
-
-- saldo disponível;
-- patrimônio total;
-- ativos possuídos;
-- preço médio;
-- lucro/prejuízo;
-- lista de ativos;
-- preço atual;
-- variação;
-- volume;
-- melhores ofertas de compra e venda;
-- histórico de ordens;
-- histórico de negociações.
-
-Operações mínimas:
-
-- enviar ordem de compra;
-- enviar ordem de venda;
-- consultar ordem;
-- consultar carteira;
-- consultar histórico.
-
----
-
-## 14. Agentes automatizados
-
-Os agentes mantêm o mercado ativo mesmo quando poucos usuários humanos estão conectados.
-
-### Market Maker
-
-Mantém ofertas dos dois lados do mercado.
-
-### Momentum
-
-Compra quando identifica tendência de alta e reduz posição quando a tendência enfraquece.
-
-### Contrarian
-
-Busca oportunidades após movimentos fortes na direção oposta.
-
-### Conservador
-
-Opera menores quantidades e adota limites de risco mais restritos.
-
-### Agressivo
-
-Aceita maior volatilidade e exposição.
-
-Os agentes podem inicialmente ser implementados por regras determinísticas.
-
----
-
-## 15. Machine Learning
-
-A camada de Machine Learning é um diferencial e não é necessária para o funcionamento básico dos agentes.
-
-Features possíveis:
-
-```text
-price_change_1m
-price_change_5m
-volume
-spread
-buy_pressure
-sell_pressure
-order_book_imbalance
-volatility
-event_impact
-```
-
-Saída possível:
-
-```text
-UP
-DOWN
-NEUTRAL
-```
-
-Modelos iniciais sugeridos:
-
-- Random Forest;
-- Gradient Boosting.
-
----
-
-## 16. Eventos econômicos
-
-O mercado poderá gerar eventos capazes de alterar a dinâmica dos ativos.
-
-Exemplos:
-
-- resultado empresarial;
-- anúncio positivo;
-- escândalo corporativo;
-- recessão;
-- crescimento econômico;
-- alteração regulatória;
-- escassez de insumos;
-- aumento inesperado da demanda.
-
-Exemplo:
-
-```json
-{
-  "type": "COMPANY_NEWS",
-  "asset": "TECH3",
-  "sentiment": "POSITIVE",
-  "impact": 0.8
-}
-```
-
-Esses eventos poderão ser publicados no RabbitMQ e consumidos pelo mercado e pelos agentes.
-
----
-
-## 17. Segurança
-
-O sistema deverá garantir:
-
-- autenticação;
-- autorização;
-- validação de parâmetros;
-- isolamento das operações por usuário;
-- proteção de saldo e carteira;
-- proteção contra alteração de ordens de terceiros.
-
-Casos que deverão ser rejeitados:
-
-```text
-preço negativo
-quantidade negativa
-compra sem saldo
-venda sem ativos
-cancelamento de ordem de outro usuário
-alteração manual de saldo
-requisição não autenticada
-```
-
----
-
-## 18. Tolerância a falhas
-
-Cenários previstos:
-
-| Falha | Comportamento esperado |
-|---|---|
-| Cliente desconecta | permitir reconexão |
-| WebSocket cai | restabelecer conexão |
-| RabbitMQ indisponível | retry/backoff |
-| AI Service cai | mercado permanece funcional |
-| Realtime Service cai | Matching Engine continua operando |
-| Requisição duplicada | idempotência |
-| Serviço demora | timeout/circuit breaker |
-
-Mecanismos que poderão ser utilizados:
-
-- Retry;
-- Timeout;
-- Circuit Breaker;
-- Exponential Backoff;
-- Health Check;
-- Dead Letter Queue.
-
----
-
-## 19. Observabilidade
-
-Ferramentas previstas:
-
-```text
-Spring Actuator
-Micrometer
-Prometheus
-Grafana
-```
-
-Métricas relevantes:
-
-- requisições por segundo;
-- ordens por segundo;
-- trades por segundo;
-- latência média;
-- P95;
-- P99;
-- conexões WebSocket;
-- tamanho das filas;
-- CPU;
-- memória;
-- taxa de erro;
-- conexões do banco.
-
-Cada operação poderá possuir um `correlationId` para permitir rastreamento entre serviços.
-
-Exemplo:
-
-```text
-ORDER_RECEIVED      correlationId=123
-ORDER_VALIDATED     correlationId=123
-MATCH_FOUND         correlationId=123
-TRADE_EXECUTED      correlationId=123
-```
-
----
-
-## 20. Testes
-
-### Testes unitários
-
-- regras do Matching Engine;
-- validações;
-- cálculo de carteira;
-- estratégias dos agentes.
-
-### Testes de integração
-
-- API + PostgreSQL;
-- RabbitMQ;
-- Redis;
-- autenticação;
-- fluxo completo da ordem.
-
-### Testes de concorrência
-
-Exemplos:
-
-- ordens simultâneas;
-- utilização concorrente do saldo;
-- venda concorrente da mesma posição;
-- mensagens duplicadas.
-
-### Testes de carga
-
-Utilização do k6 com cenários como:
-
-```text
-5 usuários
-20 usuários
-50 usuários
-100 usuários
-250 usuários
-500 usuários
-```
-
-Métricas:
-
-```text
-latência
-throughput
-ordens/s
-trades/s
-CPU
-RAM
-taxa de erros
-```
-
----
-
-## 21. Contêineres
-
-Todos os principais componentes deverão ser executáveis em contêineres.
-
-Estrutura prevista:
-
-```text
-frontend
-gateway
-auth-service
-market-service
-portfolio-service
-realtime-service
-agent-service
-ai-service
-postgres
-redis
-rabbitmq
-prometheus
-grafana
-```
-
-Execução local prevista:
+### 1. Obter o projeto
 
 ```bash
-docker compose up --build
+git clone https://github.com/thejosephantony/Simulador-de-Bolsa-de-Valores-Multiplayer.git
+cd Simulador-de-Bolsa-de-Valores-Multiplayer
+git switch main
 ```
 
-Para encerrar:
+### 2. Configurar o ambiente
+
+Copie `.env.example` para `.env` (`cp .env.example .env` no Linux/macOS ou `Copy-Item .env.example .env` no PowerShell). Revise as variáveis antes da primeira inicialização. Use credenciais próprias para PostgreSQL, RabbitMQ e Grafana, um JWT secret de pelo menos 32 bytes e um token administrativo exclusivo para os agentes. Não versione `.env`.
+
+Para demonstrações controladas, `AGENTS_START_PAUSED=true` inicia os agentes pausados. As contas semeadas possuem senhas públicas e destinam-se exclusivamente a um ambiente acadêmico privado.
+
+### 3. Construir e iniciar
 
 ```bash
-docker compose down
+docker compose config --quiet
+docker compose --parallel 1 build
+docker compose up -d --no-build
+docker compose ps -a
 ```
 
-> Os comandos acima representam a configuração pretendida do projeto e deverão acompanhar a evolução da implementação.
+A primeira construção pode levar alguns minutos. Os serviços Java devem atingir `healthy`. O contêiner `rabbitmq-setup` configura a DLQ e termina com código 0; esse encerramento é esperado.
 
-### Serviços disponíveis (Parte 2)
+### 4. Acessar o sistema
 
-| Serviço | Porta | Health check |
+| Componente | Endereço local | Função |
 |---|---|---|
-| auth-service | 8081 | `/actuator/health` |
-| market-service | 8082 | `/actuator/health` |
-| portfolio-service | 8083 | `/actuator/health` |
-| agent-service | 8084 | `/actuator/health` ([agentes](docs/agents.md)) |
-| rabbitmq (painel) | 15672 | `rabbitmq-diagnostics ping` |
-| rabbitmq-setup | — | executa uma vez e termina (DLQ) |
-| prometheus | 9090 | `/-/ready` |
-| grafana | 3000 | — |
-| postgres | 5432 | `pg_isready` |
+| Home Broker | http://localhost:5173 | Interface de negociação |
+| Auth | http://localhost:8081/actuator/health | Identidade e JWT |
+| Market | http://localhost:8082/actuator/health | Ordens, livro e trades |
+| Portfolio | http://localhost:8083/actuator/health | Saldos e posições |
+| Agent | http://localhost:8084/actuator/health | Investidores automatizados |
+| Realtime | http://localhost:8085/actuator/health | Eventos e presença |
+| Grafana | http://localhost:3000 | Painel de observabilidade |
+| Prometheus | http://localhost:9090/targets | Alvos de coleta |
+| RabbitMQ | http://localhost:15672 | Administração do broker |
 
-Contas de demonstração e emissão inicial: [docs/seeds.md](docs/seeds.md). Os seeds só rodam em banco novo; para um ambiente de teste do zero: `docker compose down -v && docker compose up -d --build` (apaga os volumes).
+PostgreSQL (5432), Redis (6379 por padrão) e AMQP (5672) também integram o Compose. Para acesso remoto, utilize túnel SSH em vez de expor as portas publicamente. O [guia da AWS](docs/validacao-aws/docs/guia-execucao.md) contém o exemplo de encaminhamento de portas e o registro histórico da implantação.
 
-Métricas: cada serviço expõe `/actuator/prometheus`; dashboard provisionado no Grafana ([infra/README.md](infra/README.md)). Carga e falhas: [tests/README.md](tests/README.md).
+### 5. Demonstração multiplayer
 
----
+Abra o Home Broker em duas sessões independentes (por exemplo, navegador normal e janela anônima). Utilize `demo_investidor1` e `demo_investidor2`, cujas credenciais e posições iniciais estão em [dados de demonstração](docs/seeds.md). Cada conta semeada de investidor começa com R$ 100.000,00 e 200 ações de cada ativo; novas contas cadastradas começam sem ações.
 
-## 22. Estrutura do repositório
+Com os agentes pausados e observando as ofertas existentes, envie ordens compatíveis de compra e venda para um mesmo ativo. Confira a execução, as quantidades restantes, a carteira e o livro em ambas as sessões. A ordem de execução depende das ofertas já abertas e da prioridade preço-tempo.
 
-Estrutura proposta:
+### 6. Encerrar
 
-```text
-stock-market-simulator/
-│
-├── backend/
-│   ├── pom.xml
-│   ├── auth-service/
-│   ├── market-service/
-│   ├── portfolio-service/
-│   ├── realtime-service/
-│   ├── agent-service/
-│   ├── gateway/
-│   └── ai-service/
-│
-├── frontend/
-│
-├── infra/
-│   ├── db/
-│   ├── rabbitmq/
-│   ├── prometheus/
-│   └── grafana/
-│
-├── tests/
-│   ├── integration/
-│   ├── performance/
-│   └── failure/
-│
-├── docs/
-│   ├── architecture/
-│   ├── adr/
-│   ├── api/
-│   ├── events/
-│   └── diagrams/
-│
-├── scripts/
-├── docker-compose.yml
-└── README.md
+```bash
+docker compose stop
 ```
 
----
+Os volumes persistentes são preservados. `docker compose down -v` é destrutivo: utilize apenas em um ambiente descartável quando desejar apagar todos os dados.
 
-## 23. Decisões arquiteturais
+## Arquitetura
 
-As decisões relevantes deverão ser registradas em ADRs (*Architecture Decision Records*).
+Serviços independentes em Java 21/Spring Boot, interface React/TypeScript e mensageria AMQP. O núcleo financeiro utiliza um PostgreSQL compartilhado com schemas lógicos; não há API Gateway obrigatório nem serviço de machine learning em execução.
 
-Exemplos:
-
-```text
-ADR-001 — Java e Spring Boot para os serviços principais
-ADR-002 — PostgreSQL como banco relacional
-ADR-003 — RabbitMQ para comunicação assíncrona
-ADR-004 — WebSocket para atualização em tempo real
-ADR-005 — Consistência forte no núcleo transacional
-ADR-006 — Redis para estado efêmero e cache
-ADR-007 — Docker Compose para execução local
+```mermaid
+flowchart TD
+    UI[Home Broker - React e TypeScript]
+    AUTH[Auth - 8081]
+    MARKET[Market - 8082 / Matching Engine e ledger-core]
+    PORT[Portfolio - 8083]
+    AGENT[Agent - 8084]
+    RT[Realtime - 8085]
+    DB[(PostgreSQL - schemas auth, market, portfolio)]
+    MQ[(RabbitMQ - exchange market.events)]
+    DLQ[(Dead Letter Queue)]
+    PROM[Prometheus]
+    GRAF[Grafana]
+    UI -->|REST| AUTH
+    UI -->|REST| MARKET
+    UI -->|REST| PORT
+    UI <-->|STOMP sobre SockJS / WebSocket| RT
+    AGENT -->|REST| AUTH
+    AGENT -->|REST| MARKET
+    AGENT -->|REST| PORT
+    AUTH --> DB
+    MARKET -->|Transacao financeira e outbox| DB
+    PORT --> DB
+    MARKET -->|Publicacao apos commit| MQ
+    MQ --> RT
+    MQ -->|Rejeicao sem requeue| DLQ
+    PROM -.->|Coleta| AUTH
+    PROM -.-> MARKET
+    PROM -.-> PORT
+    PROM -.-> AGENT
+    PROM -.-> RT
+    PROM -.-> MQ
+    GRAF --> PROM
 ```
 
----
-
-## 24. Cronograma acadêmico
-
-### Entrega parcial — 21/10/2026
-
-Objetivo: demonstrar um protótipo funcional.
-
-Escopo previsto:
-
-- múltiplos clientes;
-- autenticação;
-- entrada no mercado;
-- visualização dos ativos;
-- envio de ordens;
-- comunicação cliente-servidor;
-- atualização básica do Home Broker.
-
-### Entrega final — 30/11/2026
-
-Escopo previsto:
-
-- Matching Engine completo;
-- Livro de Ofertas;
-- carteira e patrimônio;
-- persistência;
-- sincronização;
-- agentes automatizados;
-- tolerância a falhas;
-- reconexão;
-- testes de concorrência;
-- testes de carga;
-- observabilidade;
-- segurança;
-- documentação;
-- demonstração prática.
-
----
-
-## 25. Demonstração de falha
-
-A apresentação final deverá incluir pelo menos uma falha controlada.
-
-Exemplo:
-
-```text
-1. mercado funcionando;
-2. clientes conectados;
-3. ordens sendo enviadas;
-4. Realtime Service é interrompido;
-5. Matching Engine permanece operacional;
-6. monitoramento detecta a falha;
-7. serviço é restaurado;
-8. cliente reconecta;
-9. estado é recuperado.
-```
-
-Durante a demonstração deverão ser explicados:
-
-- componente afetado;
-- impacto esperado;
-- forma de detecção;
-- reação do sistema;
-- estado preservado;
-- processo de recuperação.
-
----
-
-## 26. Requisitos mínimos
-
-- [ ] múltiplos clientes;
-- [ ] autenticação;
-- [ ] Home Broker;
-- [ ] ativos;
-- [ ] compra e venda;
-- [ ] Livro de Ofertas;
-- [ ] Matching Engine;
-- [ ] sincronização;
-- [ ] persistência;
-- [ ] agentes automatizados;
-- [ ] reconexão e tolerância a falhas;
-- [ ] testes de carga;
-- [ ] logs e métricas;
-- [ ] segurança;
-- [ ] execução em contêineres.
-
----
-
-## 27. Possíveis diferenciais
-
-Após o atendimento integral dos requisitos principais, poderão ser explorados:
-
-- replicação de serviços;
-- balanceamento de carga;
-- filas e streaming;
-- Circuit Breaker;
-- descoberta de serviços;
-- eleição de líder;
-- mecanismos de consenso;
-- Event Sourcing;
-- CQRS;
-- múltiplos mercados;
-- agentes com estratégias distintas;
-- dashboard avançado de observabilidade;
-- testes automatizados de caos;
-- simulação com grande volume de investidores;
-- Kubernetes.
-
-Esses itens não devem substituir a implementação correta dos requisitos essenciais.
-
----
-
-## 28. Git e colaboração
-
-Padrão sugerido de branches:
-
-```text
-main
-develop
-
-feature/auth
-feature/order-book
-feature/matching-engine
-feature/websocket
-feature/agents
-feature/observability
-
-fix/*
-refactor/*
-```
-
-Padrão de commits:
-
-```text
-feat(auth): implement JWT authentication
-feat(market): implement price-time priority
-fix(portfolio): prevent concurrent balance update
-test(market): add concurrent order tests
-docs(architecture): add messaging ADR
-```
-
-Cada alteração relevante deverá ser integrada por Pull Request e revisada antes do merge.
-
----
-
-## 29. Integrantes
-
-| Nome | Responsabilidade |
+| Camada | Tecnologias utilizadas |
 |---|---|
-| A definir | Arquitetura / integração |
-| A definir | Matching Engine / concorrência |
-| A definir | Backend / persistência |
-| A definir | Frontend / Home Broker |
-| A definir | Infraestrutura / observabilidade |
-| A definir | Agentes / IA / testes |
+| Interface | React 18, TypeScript 5.6, Vite 7, STOMP.js, SockJS |
+| Backend | Java 21, Spring Boot 4.1.1, Spring Security, Spring AMQP, Spring WebSocket, Maven |
+| Dados | PostgreSQL 16, Flyway; Redis 7 disponível na infraestrutura, fora do núcleo financeiro |
+| Mensageria | RabbitMQ 3, AMQP, Transactional Outbox e DLQ |
+| Operação | Docker Compose, AWS EC2, Micrometer, Actuator, Prometheus, Grafana |
+| Testes | JUnit, Testcontainers, scripts Bash/Python, k6, GitHub Actions |
 
----
+## Consistência e comunicação
 
-## 30. Disciplina
+### Matching Engine e liquidação
 
-**Universidade Federal de Sergipe**  
-**Disciplina:** Sistemas Distribuídos  
-**Professor:** Rafael Oliveira Vasconcelos  
-**Projeto:** Simulador de Bolsa de Valores Multiplayer  
-**Entrega parcial:** 21/10/2026  
-**Entrega final prevista:** 30/11/2026
+Ordens de compra são priorizadas por maior preço e ordens de venda por menor preço; empates seguem a sequência de chegada. Ordens cruzadas executam ao preço da oferta passiva, admitindo preenchimento parcial e múltiplos matches. Autonegociação, saldo insuficiente e venda sem posição são rejeitados.
 
----
+O `ledger-core` integra reservas, liquidação e liberação de recursos à mesma transação PostgreSQL do Market, incluindo ordens, trades e outbox. Bloqueios por ativo e contas em ordem determinística protegem contra consumo concorrente de saldo e posição. A API aceita `Idempotency-Key` opcional, isolada por usuário, para repetir uma intenção sem gerar uma segunda ordem; payload divergente retorna 409. A garantia depende do envio e reuso da chave pelo cliente.
 
-## 31. Licença
+Consulte [contrato financeiro](docs/api/financeiro.md), [contrato do Market](docs/api/market-part2.md) e [ADR do núcleo transacional](docs/adr/0002-transacao-unica-nucleo-negociacao.md).
 
-Projeto desenvolvido para fins acadêmicos.
+### Mensageria e sincronização
 
-A definição de uma licença de software poderá ser realizada posteriormente de acordo com as decisões do grupo.
+Eventos confirmados na transação são publicados pelo Market após o commit na exchange durável `market.events`, com confirmação do broker e retentativas. O Realtime consome `market.realtime.events`, valida o envelope, confirma mensagens após processamento, deduplica por identificador em cache local limitado e aplica retry limitado. Mensagens inválidas ou falhas esgotadas são encaminhadas à DLQ.
+
+| Evento | Escopo |
+|---|---|
+| `book.changed` | Público |
+| `trade.executed` | Público |
+| `order.changed` | Privado |
+| `portfolio.changed` | Privado |
+
+Canais STOMP: `/topic/market`, `/topic/orderbook/{assetId}`, `/topic/trades/{assetId}`, `/user/queue/orders` e `/user/queue/portfolio`. O CONNECT exige JWT; inscrições são autorizadas por destino e as filas privadas são vinculadas à identidade autenticada. O cliente usa notificações como invalidações, reconsultando REST em vez de manter uma cópia financeira autoritativa a partir de eventos. A presença é consultada em `/api/v1/presence`.
+
+O modelo de entrega é **pelo menos uma vez** (*at-least-once*), não exatamente uma vez. A deduplicação em memória é limitada e não sobrevive ao reinício. A recuperação do snapshot REST permite convergência mesmo após perda ou duplicação de notificações.
+
+Referências: [contrato da outbox](docs/events/market-outbox.md) e [topologia e diretrizes do consumidor](docs/events/realtime-consumer.md). As diretrizes históricas deste último arquivo não substituem a implementação atual.
+
+## Testes e observabilidade
+
+A CI compila backend e frontend, verifica dependências, valida o Compose e executa testes de negociação, concorrência/rollback, outbox e integração STOMP. A execução [pós-merge de 30/11/2026](https://github.com/thejosephantony/Simulador-de-Bolsa-de-Valores-Multiplayer/actions/runs/46468664131) foi concluída com sucesso no commit `da53ee5`.
+
+Para desenvolvimento local (Java 21/Maven e Node 22, além de Docker para testes integrados):
+
+```bash
+mvn -B -ntp -f backend/pom.xml clean verify
+cd frontend
+npm ci
+npm run build
+npm audit --audit-level=high
+```
+
+Os scripts de integração estão em [`scripts/`](scripts/), e os testes de carga e falhas em [`tests/`](tests/). Utilize uma instalação isolada para os testes que criam contas, alteram dados ou interrompem serviços. O teste de outbox requer o consumidor Realtime desativado; reproduza a sequência do [workflow](.github/workflows/backend-ci.yml) em vez de executar todos os scripts sobre a demonstração.
+
+Prometheus coleta métricas dos cinco serviços Java e do RabbitMQ. Grafana disponibiliza o painel provisionado. Para inspeção do Realtime, consulte `/actuator/prometheus` na porta 8085 e a métrica `realtime_events_total`, com resultados `processed`, `duplicate`, `invalid`, `retry` e `dead_letter`.
+
+## Resultados
+
+### Negociação funcional — AWS, 30/11/2026
+
+Uma compra de 100 ações BANK4 a R$ 17,82 executou inicialmente 2 ações; uma venda posterior de outro investidor executou mais 10. Permaneceram 88 ações da ordem de compra no livro. O comprador apresentou R$ 99.786,16 em conta, R$ 1.568,16 reservados e R$ 98.218,00 disponíveis; suas 12 ações valiam R$ 213,84, totalizando patrimônio de R$ 100.000,00 no instante observado.
+
+| Comprador | Vendedor |
+|---|---|
+| ![Carteira do comprador](docs/validacao-aws/docs/evidencias/05-comprador.jpeg) | ![Venda executada](docs/validacao-aws/docs/evidencias/06-vendedor.jpeg) |
+
+### Desempenho — ambiente local, 26/11/2026
+
+Teste k6 de 45 segundos por nível, em Docker Desktop, com cinco ativos e agentes pausados. Resultados da rodada corrigida do teste, anteriores à integração final do Realtime:
+
+| Usuários virtuais | Requisições/s | Ordens/s | Latência p95 da ordem | Erros HTTP |
+|---:|---:|---:|---:|---:|
+| 5 | 38,4 | 9,5 | 23 ms | 0% |
+| 20 | 150,3 | 37,3 | 34 ms | 0% |
+| 50 | 361,9 | 90,2 | 58 ms | 0% |
+| 100 | 697,1 | 173,8 | 63 ms | 0% |
+
+O pool de conexões do Market atingiu 10/10 no nível de 100 usuários. Os resultados indicam crescimento da vazão sob a carga oferecida, não capacidade máxima ou garantia de desempenho em produção. Não são medições realizadas na AWS. Consulte o [relatório de carga e falhas](docs/relatorio-carga-falhas.md) e os [resultados brutos](tests/performance/results/).
+
+### Resiliência e validação da integração — AWS, 30/11/2026
+
+| Evidência registrada | Resultado |
+|---|---|
+| Contêineres permanentes em execução | 11 de 11 |
+| Serviços Java com health UP | 5 de 5 |
+| Alvos Prometheus UP | 6 de 6 |
+| Cenários do smoke test Realtime | 10 de 10 aprovados |
+| Recuperação do contêiner Realtime | 15,9 s |
+| Eventos pendentes processados após correção | 12 de 12, sem aumento da DLQ nessa medição |
+
+A implantação inicial revelou problemas na ordem de inicialização da fila e na conversão do timestamp `Instant`. As correções foram testadas primeiro em uma atualização experimental da EC2 e posteriormente integradas à `main` pelo PR #11. Os testes locais anteriores registraram ainda recuperação do RabbitMQ, Portfolio, Market e agentes.
+
+### Limitações
+
+- Implantação em host único; não foram demonstradas alta disponibilidade multi-host, replicação do banco ou escalabilidade horizontal do Realtime.
+- As capturas da negociação são anteriores à atualização WebSocket; a integração STOMP foi validada por clientes automatizados. O reinício do contêiner não prova, isoladamente, reconexão automática do navegador.
+- A CI utiliza infraestrutura nova para os testes do backend e Realtime, mas não substitui um teste manual de inicialização integral de todos os contêineres e da interface.
+- Mensageria não garante ordenação global nem entrega exatamente uma vez; a outbox e a reconciliação REST protegem o estado autoritativo.
+- Ambiente acadêmico, não uma plataforma financeira real. O Compose utiliza portas publicadas e configuração de demonstração; não deve ser exposto à internet sem revisão de segurança, TLS e controle de acesso.
+
+## Documentação
+
+| Documento | Conteúdo |
+|---|---|
+| [Dossiê AWS](docs/validacao-aws/LEIA-ME.md) | Evidências e validação histórica de 30/11 |
+| [Relatório de validação](docs/validacao-aws/docs/relatorio-validacao.md) | Negociação, falhas, métricas e requisitos R1–R15 |
+| [Diagramas](docs/validacao-aws/docs/diagrams/arquitetura-sequencia.md) | Arquitetura, negociação e recuperação |
+| [Guia de execução](docs/validacao-aws/docs/guia-execucao.md) | Operação local e túnel SSH |
+| [Roteiro de demonstração](docs/validacao-aws/docs/roteiro-demonstracao.md) | Apresentação e falha controlada |
+| [Agentes](docs/agents.md) | Estratégias, limites e controle administrativo |
+| [Seeds](docs/seeds.md) | Contas e emissão inicial |
+| [Infraestrutura](infra/README.md) | Broker, métricas e dashboards |
+| [Testes](tests/README.md) | Procedimentos de carga e falhas |
+| [Decisões arquiteturais](docs/adr/README.md) | Registro de decisões técnicas |
+
+Os documentos do dossiê descrevem o estado observado durante os testes, inclusive pendências anteriores ao merge. O status atual da integração está registrado neste README e no PR #11. A documentação preserva a separação entre evidências históricas e a versão publicada.
+
+## Organização do repositório
+
+```text
+backend/
+  auth-service/       # Cadastro, autenticação e JWT
+  market-service/     # Matching, ordens, trades e outbox
+  portfolio-service/  # Consulta de carteira e saldos
+  ledger-core/        # Regras e transações financeiras
+  realtime-service/   # Mensageria, WebSocket e presença
+  agent-service/      # Investidores automatizados
+frontend/            # Home Broker
+infra/               # RabbitMQ, banco e observabilidade
+scripts/             # Testes de integração
+tests/               # Testes de carga e falhas
+docs/                # Contratos, ADRs e evidências
+docker-compose.yml
+```
+
+Os diretórios `backend/gateway` e `backend/ai-service` pertencem ao planejamento inicial e não compõem a implantação atual.
+
+## Equipe e contexto acadêmico
+
+**Integrantes:** Thayla Almeida Figueiredo, Joseph Antony dos Santos Leite e Jeferson Gonzaga dos Santos Filho.
+
+**Professor:** Rafael Oliveira Vasconcelos. **Disciplina:** Sistemas Distribuídos (COMP0470), UFS, 2026.
+
+A assistência de IA está registrada na documentação e no [histórico do PR #11](https://github.com/thejosephantony/Simulador-de-Bolsa-de-Valores-Multiplayer/pull/11#issuecomment-7285586052), com autorização informada pelo integrante.
+
+Projeto acadêmico. Não envolve dinheiro real e não constitui recomendação de investimento. Não há licença de software formalmente definida neste README.
